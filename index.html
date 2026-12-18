@@ -2194,6 +2194,23 @@
             spawnEnemies();
         }
 
+        // New Orleans: the cut-out (alpha) pieces include some huge flat cards that show up as green blobs on phones.
+        // Drop only the oversized triangles (edge > 12 model units); small leaves and signs stay.
+        function trimBigCards(root) {
+            const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+            root.traverse(o => {
+                if (!o.isMesh || !o.geometry || !o.geometry.index) return;
+                const mats = Array.isArray(o.material) ? o.material : [o.material];
+                if (!mats.some(m => m && (m.transparent || m.alphaTest > 0))) return;
+                const pos = o.geometry.attributes.position, idx = o.geometry.index.array, keep = [];
+                for (let i = 0; i < idx.length; i += 3) {
+                    a.fromBufferAttribute(pos, idx[i]); b.fromBufferAttribute(pos, idx[i + 1]); c.fromBufferAttribute(pos, idx[i + 2]);
+                    if (Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) <= 12) keep.push(idx[i], idx[i + 1], idx[i + 2]);
+                }
+                if (keep.length !== idx.length) o.geometry.setIndex(keep);
+            });
+        }
+
         function startModelMap(key, note) {
             const cfg = MAPS[key];
             // remove the procedural arena (keep lights and the camera with the weapon)
@@ -2212,6 +2229,7 @@
                 root.position.set(-cfg.spawn.x * S, 0, -cfg.spawn.z * S);
                 root.updateMatrixWorld(true);
                 const solids = [];
+                if (key === 'nola') trimBigCards(root);
                 fvPrepare(root, o => solids.push(o));
                 scene.add(root);
                 root.updateMatrixWorld(true);
