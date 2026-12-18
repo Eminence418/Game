@@ -2191,8 +2191,9 @@
             }
             const size = bb.getSize(new THREE.Vector3()), ctr = bb.getCenter(new THREE.Vector3());
             const g = new THREE.Group();
+            const body = new THREE.Group();      // the shell tilts on its suspension; wheels stay planted
             root.position.set(-ctr.x, -bb.min.y, -ctr.z);
-            g.add(root);
+            body.add(root); g.add(body);
             const sx = size.x * (size.x > size.z ? longShrink : 0.95), sz = size.z * (size.z >= size.x ? longShrink : 0.95), sy = size.y * 0.9;
             const proxy = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
             proxy.position.set(0, sy / 2 + 0.05, 0);
@@ -2202,7 +2203,164 @@
             scene.add(g); g.updateMatrixWorld(true);
             if (FAVELA.active) fvRegister(proxy, false); else environmentObjects.push(proxy);
             sceneryColliders = null; navVis = null;
-            if (key) vehicles.push({ key, g, proxy, longAxis: size.x >= size.z ? 'x' : 'z', hl: Math.max(size.x, size.z) / 2, hw: Math.min(size.x, size.z) / 2 });
+            if (key) {
+                const v = { key, g, proxy, body, wheels: [], longAxis: size.x >= size.z ? 'x' : 'z', hl: Math.max(size.x, size.z) / 2, hw: Math.min(size.x, size.z) / 2 };
+                vehicles.push(v);
+                if (key !== 'tank') { try { rigVehicleWheels(v, root, size); } catch (err) { console.warn('Wheel rigging failed for ' + key, err); } }
+            }
+        }
+
+        // =====================================================================
+        // WHEEL RIG: finds the wheels inside a loaded car/truck model (by node / material
+        // names, or by shape if the names are useless) and gives each one two pivots:
+        //   steer pivot (yaw, front axle only)  ->  spin pivot (rolling about the axle)
+        // =====================================================================
+        const _rgM = new THREE.Matrix4(), _rgP = new THREE.Vector3();
+        function rgLocalBox(mesh, inv) {
+            _rgM.multiplyMatrices(inv, mesh.matrixWorld);
+            const pos = mesh.geometry.attributes.position, b = new THREE.Box3();
+            const stride = Math.max(1, Math.ceil(pos.count / 20000));
+            for (let i = 0; i < pos.count; i += stride) { _rgP.fromBufferAttribute(pos, i).applyMatrix4(_rgM); b.expandByPoint(_rgP); }
+            return b;
+        }
+        // Some models bake all four wheels into ONE mesh. Cut such a mesh into its loose pieces.
+        function rgSplitMesh(mesh) {
+            const geo = mesh.geometry, pos = geo.attributes.position;
+            if (!pos || Array.isArray(mesh.material) || mesh.isSkinnedMesh) return [mesh];
+            const idx = geo.index ? geo.index.array : null;
+            const triCount = idx ? idx.length / 3 : Math.floor(pos.count / 3);
+            const weld = new Map(), vid = new Int32Array(pos.count);
+            for (let i = 0; i < pos.count; i++) {
+                const k = Math.round(pos.getX(i) * 1000) + ',' + Math.round(pos.getY(i) * 1000) + ',' + Math.round(pos.getZ(i) * 1000);
+                let id = weld.get(k); if (id === undefined) { id = weld.size; weld.set(k, id); } vid[i] = id;
+            }
+            const parent = new Int32Array(weld.size); for (let i = 0; i < parent.length; i++) parent[i] = i;
+            const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+            const tv = (t, k) => idx ? idx[t * 3 + k] : t * 3 + k;
+            for (let t = 0; t < triCount; t++) {
+                const a = find(vid[tv(t, 0)]), b = find(vid[tv(t, 1)]), c = find(vid[tv(t, 2)]);
+                parent[b] = a; parent[find(c)] = find(a);
+            }
+            const comps = new Map();
+            for (let t = 0; t < triCount; t++) {
+                const r = find(vid[tv(t, 0)]); let a = comps.get(r); if (!a) { a = []; comps.set(r, a); } a.push(t);
+            }
+            if (comps.size < 2 || comps.size > 400) return [mesh];
+            const out = [];
+            comps.forEach(tris => {
+                const ng = new THREE.BufferGeometry();
+                ['position', 'normal', 'uv'].forEach(name => {
+                    const at = geo.attributes[name]; if (!at) return;
+                    const arr = new Float32Array(tris.length * 3 * at.itemSize);
+                    let o = 0;
+                    for (const t of tris) for (let k = 0; k < 3; k++) { const vi = tv(t, k); for (let c = 0; c < at.itemSize; c++) arr[o++] = at.array[vi * at.itemSize + c]; }
+                    ng.setAttribute(name, new THREE.BufferAttribute(arr, at.itemSize));
+                });
+                const m = new THREE.Mesh(ng, mesh.material);
+                m.name = mesh.name + '_part'; m.matrix.copy(mesh.matrix); m.matrix.decompose(m.position, m.quaternion, m.scale);
+                out.push(m);
+            });
+            const par = mesh.parent; par.remove(mesh); out.forEach(m => par.add(m)); par.updateMatrixWorld(true);
+            return out;
+        }
+        function rigVehicleWheels(v, root, size) {
+            const g = v.g; g.updateMatrixWorld(true);
+            const inv = new THREE.Matrix4().copy(g.matrixWorld).invert();
+            const longX = v.longAxis === 'x', H = size.y, halfW = v.hw;
+            const tokens = (n) => (n || '').replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+            const GOOD = /^(wheel|wheels|tire|tires|tyre|tyres|rim|rims|hubcap|hubcaps|hub|hubs|rueda|ruedas|reifen|felge|felgen|pneu|pneus|jante|jantes|llanta|llantas|roda|rodas)$/;
+            const GOODSTART = /^(wheel|tire|tyre)/;
+            const BAD = /steer|arch|well|housing|spare|brake|caliper|disc|mud|fender|guard|axle|suspens|shock|spring/i;
+            const isGood = (n) => tokens(n).some(t => GOOD.test(t) || GOODSTART.test(t));
+            const matName = (m) => Array.isArray(m.material) ? m.material.map(x => x.name).join(' ') : (m.material && m.material.name) || '';
+            const allMeshes = []; root.traverse(o => { if (o.isMesh && o.geometry && o.geometry.attributes.position) allMeshes.push(o); });
+            const pathNames = (m) => { const a = []; for (let o = m; o && o !== root.parent; o = o.parent) a.push(o.name); return a; };
+
+            let cand = allMeshes.filter(m => {
+                const names = pathNames(m).concat([matName(m)]);
+                return names.some(isGood) && !names.some(n => BAD.test(n || ''));
+            });
+            let byShape = false;
+            if (!cand.length) { byShape = true; cand = allMeshes.filter(m => m.geometry.attributes.position.count <= 30000 && !pathNames(m).some(n => BAD.test(n || ''))); }
+
+            // pieces -> boxes in the vehicle's own frame (cut wheels-in-one-mesh apart first)
+            let parts = [];
+            cand.forEach(m => {
+                let b = rgLocalBox(m, inv);
+                const lat = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
+                if (!byShape && lat > halfW * 1.1) {
+                    rgSplitMesh(m).forEach(p => { p.updateMatrixWorld(true); parts.push({ mesh: p, box: rgLocalBox(p, inv) }); });
+                } else parts.push({ mesh: m, box: b });
+            });
+            const vol = (b) => Math.max(1e-6, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z));
+            parts.sort((a, b) => vol(b.box) - vol(a.box));
+            const clusters = [];
+            const ctr = new THREE.Vector3();
+            parts.forEach(p => {
+                p.box.getCenter(ctr);
+                let c = clusters.find(c => c.seed.containsPoint(ctr));
+                if (!c) { c = { seed: p.box.clone().expandByScalar(0.04), ub: new THREE.Box3(), parts: [] }; clusters.push(c); }
+                c.parts.push(p.mesh); c.ub.union(p.box);
+            });
+
+            const wheels = [];
+            clusters.forEach(c => {
+                const b = c.ub, d = b.max.y - b.min.y;
+                const dl = longX ? b.max.x - b.min.x : b.max.z - b.min.z, dw = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
+                const cen = b.getCenter(new THREE.Vector3()), lat = longX ? cen.z : cen.x, lng = longX ? cen.x : cen.z;
+                if (d < 0.12 * H || d > 0.7 * H) return;
+                if (dl / d < 0.7 || dl / d > 1.45) return;
+                if (dw > 1.05 * d || dw < 0.05 * d) return;
+                if (b.min.y > 0.3 * H) return;
+                if (Math.abs(lat) < 0.3 * halfW) return;
+                wheels.push({ box: b, cen, c: lng, lat, r: d / 2, parts: c.parts, ang: 0 });
+            });
+            if (byShape && (wheels.length < 4 || wheels.length > 10 || wheels.length % 2)) wheels.length = 0;
+            if (wheels.length < 2) {
+                console.warn('[vehicle ' + v.key + '] no wheels found to animate. Mesh names in this model:', allMeshes.map(m => m.name + ' [' + matName(m) + ']'));
+                return;
+            }
+            wheels.forEach(w => {
+                const steerP = new THREE.Group(), spinP = new THREE.Group();
+                steerP.position.copy(w.cen); steerP.add(spinP); g.add(steerP);
+                g.updateMatrixWorld(true);
+                w.parts.forEach(m => spinP.attach(m));
+                w.steer = steerP; w.spin = spinP;
+            });
+            v.wheels = wheels;
+            console.log('[vehicle ' + v.key + '] animating ' + wheels.length + ' wheels (radius ~' + wheels[0].r.toFixed(2) + ' m)' + (byShape ? ' [found by shape]' : ''));
+        }
+        // Distance between the steered axle and the rest (bicycle-model wheelbase)
+        function vehWheelbase(v, cfg) {
+            const sg = cfg.flip ? -1 : 1;
+            if (v.wheels.length >= 2) {
+                let maxF = -1e9; v.wheels.forEach(w => { maxF = Math.max(maxF, w.c * sg); });
+                const rear = v.wheels.filter(w => w.c * sg <= maxF - 0.45);
+                if (rear.length) { const m = rear.reduce((s, w) => s + w.c * sg, 0) / rear.length; if (maxF - m > 0.5) return maxF - m; }
+            }
+            return Math.max(1.5, v.hl * 1.2);
+        }
+        // Wheels roll with the ground speed, front wheels follow the steering, the shell leans on its springs
+        function animateVehicle(v, cfg, d, acc) {
+            const sg = cfg.flip ? -1 : 1;
+            let maxF = -1e9; v.wheels.forEach(w => { maxF = Math.max(maxF, w.c * sg); });
+            const handbrake = !!keys[' '] && Math.abs(d.speed) > 0.03;
+            v.wheels.forEach(w => {
+                const front = !cfg.pivot && (w.c * sg) > maxF - 0.45;
+                w.steer.rotation.y = front ? d.steerAng : 0;
+                if (!(handbrake && !front)) w.ang += d.speed / w.r;      // locked rear wheels skid on the handbrake
+                if (v.longAxis === 'x') w.spin.rotation.set(0, 0, -w.ang * sg); else w.spin.rotation.set(w.ang * sg, 0, 0);
+            });
+            if (!cfg.pivot) {
+                const np = Math.max(-0.03, Math.min(0.03, acc * 2.0));                       // nose lifts when accelerating, dives when braking
+                const lean = Math.max(-0.035, Math.min(0.035, d.speed * d.yawRate * 2.2));   // body leans outward in corners
+                d.np += (np - d.np) * 0.12; d.lean += (lean - d.lean) * 0.12;
+                if (v.longAxis === 'x') v.body.rotation.set(d.lean * sg, 0, d.np * sg); else v.body.rotation.set(-d.np * sg, 0, d.lean * sg);
+            }
+        }
+        function resetVehicleVisual(v) {
+            v.wheels.forEach(w => { w.steer.rotation.y = 0; });
+            v.body.rotation.set(0, 0, 0);
         }
         // Vehicle files sit next to this page (or under ASSET_BASE). The Ural truck is optional:
         // if ural_4320.glb is missing, the simple box truck stays in the arena instead.
@@ -3774,8 +3932,8 @@
         // model files differ in which way they face.
         // =====================================================================
         const VEHICLE_CFG = {
-            car:   { name: 'car',   max: 0.62, rev: 0.22, acc: 0.014, drag: 0.992, turn: 0.034, pivot: false, camDist: 7,  camH: 2.2, armor: 0.6, tone: [45, 150] },
-            truck: { name: 'truck', max: 0.42, rev: 0.16, acc: 0.008, drag: 0.993, turn: 0.022, pivot: false, camDist: 10, camH: 3.4, armor: 0.4, tone: [34, 100] },
+            car:   { name: 'car',   maxSteer: 0.62, max: 0.62, rev: 0.22, acc: 0.014, drag: 0.992, turn: 0.034, pivot: false, camDist: 7,  camH: 2.2, armor: 0.6, tone: [45, 150] },
+            truck: { name: 'truck', maxSteer: 0.52, max: 0.42, rev: 0.16, acc: 0.008, drag: 0.993, turn: 0.022, pivot: false, camDist: 10, camH: 3.4, armor: 0.4, tone: [34, 100] },
             tank:  { name: 'tank',  max: 0.24, rev: 0.12, acc: 0.006, drag: 0.985, turn: 0.016, pivot: true,  camDist: 12, camH: 3.6, armor: 0.1, tone: [26, 72] }
         };
         Object.values(VEHICLE_CFG).forEach(c => c.flip = false);
@@ -3834,7 +3992,7 @@
             if (i >= 0) environmentObjects.splice(i, 1);
             if (FAVELA.active) fvUnregister(v.proxy);
             sceneryColliders = null; navVis = null;
-            drive = { v, cfg, speed: 0, idle: 999 };
+            drive = { v, cfg, speed: 0, idle: 999, steerAng: 0, yawRate: 0, lastSpeed: 0, np: 0, lean: 0 };
             isFiring = false; onFireStop();
             weaponModel.visible = false;
             ['crosshair', 'ammo', 'weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
@@ -3871,6 +4029,7 @@
             ['crosshair', 'ammo', 'weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = ''; });
             fireButton.style.display = '';
             stopEngine();
+            resetVehicleVisual(v);
             drive = null;
         }
 
@@ -3907,15 +4066,28 @@
 
             // ---- speed ----
             const braking = (thr > 0 && drive.speed < 0) || (thr < 0 && drive.speed > 0);
-            if (thr !== 0) drive.speed += cfg.acc * thr * (braking ? 2.5 : 1);
+            if (thr !== 0) {   // engine power fades as you approach top speed; brakes are strong
+                const t = Math.min(1, Math.abs(drive.speed) / (thr > 0 ? cfg.max : cfg.rev));
+                drive.speed += cfg.acc * thr * (braking ? 2.5 : (1 - 0.75 * t * t));
+            }
             else { drive.speed *= cfg.drag; if (Math.abs(drive.speed) < 0.004) drive.speed = 0; }
             if (keys[' ']) drive.speed *= 0.9;
             drive.speed = Math.max(-cfg.rev, Math.min(cfg.max, drive.speed));
 
             // ---- steering (left = positive yaw; cars need to be rolling, the tank pivots on the spot) ----
-            const grip = cfg.pivot ? 1 : Math.min(1, Math.abs(drive.speed) / (cfg.max * 0.3));
-            const dirSign = cfg.pivot ? 1 : (drive.speed >= 0 ? 1 : -1);
-            g.rotation.y += steer * cfg.turn * grip * dirSign;
+            if (cfg.pivot) {
+                g.rotation.y += steer * cfg.turn;        // tank: pivots on the spot
+                drive.yawRate = 0;
+            } else {
+                // Real car steering: the front wheels turn (less lock at speed), and the car yaws
+                // about its rear axle: yaw rate = speed * tan(wheel angle) / wheelbase
+                const k = Math.min(1, Math.abs(drive.speed) / cfg.max);
+                const target = steer * cfg.maxSteer * (1 - 0.78 * k);
+                drive.steerAng += (target - drive.steerAng) * (steer !== 0 ? 0.16 : 0.22);
+                const skid = keys[' '] && Math.abs(drive.speed) > 0.2 ? 1.5 : 1;   // handbrake turn
+                drive.yawRate = drive.speed * Math.tan(drive.steerAng) / vehWheelbase(v, cfg) * skid;
+                g.rotation.y += drive.yawRate;
+            }
 
             // ---- move ----
             const f = vehFwd(v, drvTmp);
@@ -3948,6 +4120,7 @@
                 else g.position.y = (gy + 0.03 >= g.position.y) ? gy + 0.03 : Math.max(gy + 0.03, g.position.y - 0.4);
             }
             player.position.copy(g.position);   // enemies keep tracking us
+            animateVehicle(v, cfg, drive, drive.speed - drive.lastSpeed); drive.lastSpeed = drive.speed;
 
             // ---- engine sound ----
             if (engOsc && engGain) {
