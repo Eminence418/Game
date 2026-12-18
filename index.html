@@ -2276,48 +2276,53 @@
             const allMeshes = []; root.traverse(o => { if (o.isMesh && o.geometry && o.geometry.attributes.position) allMeshes.push(o); });
             const pathNames = (m) => { const a = []; for (let o = m; o && o !== root.parent; o = o.parent) a.push(o.name); return a; };
 
+            const detect = (cand, byShape) => {
+                const parts = [];
+                cand.forEach(m => {
+                    const b = rgLocalBox(m, inv);
+                    const lat = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
+                    if (lat > halfW * 1.1) {   // all wheels baked into one mesh: cut it into its loose pieces
+                        rgSplitMesh(m).forEach(p => { p.updateMatrixWorld(true); parts.push({ mesh: p, box: rgLocalBox(p, inv) }); });
+                    } else parts.push({ mesh: m, box: b });
+                });
+                const vol = (b) => Math.max(1e-6, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z));
+                parts.sort((p, q) => vol(q.box) - vol(p.box));
+                const clusters = [], ctr = new THREE.Vector3();
+                parts.forEach(p => {
+                    p.box.getCenter(ctr);
+                    let c = clusters.find(c => c.seed.containsPoint(ctr));
+                    if (!c) { c = { seed: p.box.clone().expandByScalar(0.04), ub: new THREE.Box3(), parts: [] }; clusters.push(c); }
+                    c.parts.push(p.mesh); c.ub.union(p.box);
+                });
+                const out = [];
+                clusters.forEach(c => {
+                    const b = c.ub, d = b.max.y - b.min.y;
+                    const dl = longX ? b.max.x - b.min.x : b.max.z - b.min.z, dw = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
+                    const cen = b.getCenter(new THREE.Vector3()), lat = longX ? cen.z : cen.x, lng = longX ? cen.x : cen.z;
+                    if (d < 0.12 * H || d > 0.7 * H) return;
+                    if (dl / d < 0.7 || dl / d > 1.45) return;
+                    if (dw > 1.05 * d || dw < 0.05 * d) return;
+                    if (b.min.y > 0.3 * H) return;
+                    if (Math.abs(lat) < 0.3 * halfW) return;
+                    out.push({ box: b, cen, c: lng, lat, r: d / 2, parts: c.parts, ang: 0 });
+                });
+                if (byShape && (out.length < 4 || out.length > 10 || out.length % 2)) out.length = 0;
+                return out;
+            };
+            const notBad = (m) => !pathNames(m).some(n => BAD.test(n || ''));
             let cand = allMeshes.filter(m => {
                 const names = pathNames(m).concat([matName(m)]);
                 return names.some(isGood) && !names.some(n => BAD.test(n || ''));
             });
-            let byShape = false;
-            if (!cand.length) { byShape = true; cand = allMeshes.filter(m => m.geometry.attributes.position.count <= 30000 && !pathNames(m).some(n => BAD.test(n || ''))); }
-
-            // pieces -> boxes in the vehicle's own frame (cut wheels-in-one-mesh apart first)
-            let parts = [];
-            cand.forEach(m => {
-                let b = rgLocalBox(m, inv);
-                const lat = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
-                if (!byShape && lat > halfW * 1.1) {
-                    rgSplitMesh(m).forEach(p => { p.updateMatrixWorld(true); parts.push({ mesh: p, box: rgLocalBox(p, inv) }); });
-                } else parts.push({ mesh: m, box: b });
-            });
-            const vol = (b) => Math.max(1e-6, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z));
-            parts.sort((a, b) => vol(b.box) - vol(a.box));
-            const clusters = [];
-            const ctr = new THREE.Vector3();
-            parts.forEach(p => {
-                p.box.getCenter(ctr);
-                let c = clusters.find(c => c.seed.containsPoint(ctr));
-                if (!c) { c = { seed: p.box.clone().expandByScalar(0.04), ub: new THREE.Box3(), parts: [] }; clusters.push(c); }
-                c.parts.push(p.mesh); c.ub.union(p.box);
-            });
-
-            const wheels = [];
-            clusters.forEach(c => {
-                const b = c.ub, d = b.max.y - b.min.y;
-                const dl = longX ? b.max.x - b.min.x : b.max.z - b.min.z, dw = longX ? b.max.z - b.min.z : b.max.x - b.min.x;
-                const cen = b.getCenter(new THREE.Vector3()), lat = longX ? cen.z : cen.x, lng = longX ? cen.x : cen.z;
-                if (d < 0.12 * H || d > 0.7 * H) return;
-                if (dl / d < 0.7 || dl / d > 1.45) return;
-                if (dw > 1.05 * d || dw < 0.05 * d) return;
-                if (b.min.y > 0.3 * H) return;
-                if (Math.abs(lat) < 0.3 * halfW) return;
-                wheels.push({ box: b, cen, c: lng, lat, r: d / 2, parts: c.parts, ang: 0 });
-            });
-            if (byShape && (wheels.length < 4 || wheels.length > 10 || wheels.length % 2)) wheels.length = 0;
+            let byShape = false, wheels = cand.length ? detect(cand, false) : [];
+            if (wheels.length < 2) {   // names were useless: judge every mesh by its shape instead
+                byShape = true;
+                const wide = (m) => { const b = rgLocalBox(m, inv); return (longX ? b.max.z - b.min.z : b.max.x - b.min.x) > halfW * 1.1; };
+                cand = allMeshes.filter(m => notBad(m) && (m.geometry.attributes.position.count <= 30000 || (m.geometry.attributes.position.count <= 400000 && wide(m))));
+                wheels = detect(cand, true);
+            }
             if (wheels.length < 2) {
-                console.warn('[vehicle ' + v.key + '] no wheels found to animate. Mesh names in this model:', allMeshes.map(m => m.name + ' [' + matName(m) + ']'));
+                console.warn('[vehicle ' + v.key + '] no wheels found to animate. Mesh names in this model:', allMeshes.map(m => m.name + ' [' + matName(m) + '] ' + m.geometry.attributes.position.count + ' verts'));
                 return;
             }
             wheels.forEach(w => {
@@ -4156,7 +4161,7 @@
         // Hint text / mobile buttons: "E to enter" near a vehicle, "E to exit" inside one
         function updateDriveUI() {
             let state = '', text = '';
-            if (drive) { state = 'drive'; text = isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front'; }
+            if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front') + ' \u00b7 wheels rigged: ' + drive.v.wheels.length; }
             else { const v = nearestVehicle(); if (v) { state = 'near-' + v.key; text = (isMobile ? 'Tap ENTER to get in the ' : 'Press E to enter the ') + VEHICLE_CFG[v.key].name; } }
             if (state === driveUIState) return;
             driveUIState = state;
