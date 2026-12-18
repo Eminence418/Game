@@ -2350,6 +2350,7 @@
                 cand = allMeshes.filter(m => notBad(m) && (m.geometry.attributes.position.count <= 30000 || (m.geometry.attributes.position.count <= 400000 && wide(m))));
                 wheels = detect(cand, true);
             }
+            if (wheels.length < 2 && v.key === 'car') { buildGeneratedWheels(v, size); return; }
             if (wheels.length < 2) {
                 console.warn('[vehicle ' + v.key + '] no wheels found to animate. Mesh names in this model:', allMeshes.map(m => m.name + ' [' + matName(m) + '] ' + m.geometry.attributes.position.count + ' verts'));
                 return;
@@ -2363,6 +2364,49 @@
             });
             v.wheels = wheels;
             console.log('[vehicle ' + v.key + '] animating ' + wheels.length + ' wheels (radius ~' + wheels[0].r.toFixed(2) + ' m)' + (byShape ? ' [found by shape]' : ''));
+        }
+        // The model has its wheels baked into the body, so build four real wheels in code and fit
+        // them over the baked ones. Tweak these numbers (metres on a 4.38 m long car) if they sit off.
+        const GEN_WHEELS = { axle: 1.32, track: 0.80, radius: 0.375, width: 0.25, refLength: 4.38 };
+        function buildGeneratedWheels(v, size) {
+            const s = (v.hl * 2) / GEN_WHEELS.refLength, r = GEN_WHEELS.radius * s, w = GEN_WHEELS.width * s;
+            const longX = v.longAxis === 'x', g = v.g;
+            const rubber = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.95 });
+            const tread = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 1 });
+            const alloy = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, metalness: 0.7, roughness: 0.35 });
+            const dark = new THREE.MeshStandardMaterial({ color: 0x3a3d42, metalness: 0.5, roughness: 0.5 });
+            const makeWheel = () => {
+                const wg = new THREE.Group();   // built with the axle along Y
+                wg.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 28), rubber));
+                for (let i = 0; i < 24; i++) {  // tread blocks so you can see it roll
+                    const a = i / 24 * Math.PI * 2;
+                    const b = new THREE.Mesh(new THREE.BoxGeometry(0.07 * s, w * 0.92, 0.05 * s), tread);
+                    b.position.set(Math.sin(a) * r, 0, Math.cos(a) * r); b.rotation.y = a; wg.add(b);
+                }
+                const rimR = r * 0.66;
+                wg.add(new THREE.Mesh(new THREE.CylinderGeometry(rimR, rimR, w * 1.04, 24), alloy));
+                [-1, 1].forEach(side => {
+                    for (let i = 0; i < 5; i++) {   // 5 spokes on each face
+                        const a = i / 5 * Math.PI * 2;
+                        const sp = new THREE.Mesh(new THREE.BoxGeometry(0.07 * s, w * 0.08, rimR * 0.95), dark);
+                        sp.position.set(Math.sin(a) * rimR * 0.48, side * w * 0.53, Math.cos(a) * rimR * 0.48); sp.rotation.y = a; wg.add(sp);
+                    }
+                    const cap = new THREE.Mesh(new THREE.CylinderGeometry(rimR * 0.2, rimR * 0.2, w * 0.1, 12), dark);
+                    cap.position.y = side * w * 0.54; wg.add(cap);
+                });
+                if (longX) wg.rotation.x = Math.PI / 2; else wg.rotation.z = -Math.PI / 2;   // axle -> across the car
+                return wg;
+            };
+            const wheels = [];
+            [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([lg, lt]) => {
+                const steerP = new THREE.Group(), spinP = new THREE.Group();
+                const c = lg * GEN_WHEELS.axle * s, lat = lt * GEN_WHEELS.track * s;
+                steerP.position.set(longX ? c : lat, r, longX ? lat : c);
+                spinP.add(makeWheel()); steerP.add(spinP); g.add(steerP);
+                wheels.push({ c, lat, r, ang: 0, steer: steerP, spin: spinP, parts: [] });
+            });
+            v.wheels = wheels; v.wheelsGenerated = true;
+            console.log('[vehicle ' + v.key + '] built 4 generated wheels (model has them baked in)');
         }
         // Distance between the steered axle and the rest (bicycle-model wheelbase)
         function vehWheelbase(v, cfg) {
@@ -4193,7 +4237,7 @@
             if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front'); }
             else { const v = nearestVehicle(); if (v) { state = 'near-' + v.key; text = (isMobile ? 'Tap ENTER to get in the ' : 'Press E to enter the ') + VEHICLE_CFG[v.key].name; } }
             const wd = document.getElementById('wheel-debug');
-            if (wd) { wd.style.display = drive ? 'block' : 'none'; if (drive) wd.innerHTML = 'WHEELS: ' + drive.v.wheels.length + (drive.v.wheels.length ? ' OK' : ' NOT FOUND'); }
+            if (wd) { wd.style.display = drive ? 'block' : 'none'; if (drive) wd.innerHTML = 'WHEELS: ' + drive.v.wheels.length + (drive.v.wheels.length ? (drive.v.wheelsGenerated ? ' (BUILT)' : ' OK') : ' NOT FOUND'); }
             if (state === driveUIState) return;
             driveUIState = state;
             vehHint.style.display = state ? 'block' : 'none'; vehHint.textContent = text;
