@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="screen-orientation" content="landscape">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
     <title>FPS Shooter Game</title>
     <style>
         * {
@@ -237,6 +240,29 @@
             background: rgba(255, 0, 0, 0.6);
         }
         html, body { touch-action: none; overscroll-behavior: none; }
+        #rotate-overlay {
+            position: fixed; inset: 0; z-index: 1000; display: none; flex-direction: column;
+            align-items: center; justify-content: center; gap: 18px; text-align: center;
+            background: #000; color: #0f0; font-family: 'Courier New', monospace; font-size: 20px; padding: 20px;
+        }
+        #rotate-overlay .phone { font-size: 64px; display: inline-block; animation: rot 1.6s ease-in-out infinite; }
+        @keyframes rot { 0%, 20% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+        #rotate-overlay button { font: bold 18px 'Courier New', monospace; color: #000; background: #0f0; border: 0; border-radius: 6px; padding: 12px 22px; }
+        @media (orientation: portrait) and (max-width: 900px) { #rotate-overlay { display: flex; } }
+        /* landscape phones are short: shrink the HUD */
+        @media (orientation: landscape) and (max-height: 520px) {
+            .info { display: none; }
+            #stats { top: 8px; left: 8px; padding: 6px 10px; font-size: 13px; }
+            #health-bar { bottom: 10px; left: 170px; width: 200px; height: 20px; }
+            #ammo { bottom: 10px; right: 140px; font-size: 13px; padding: 6px 10px; }
+            #weapon-info { display: none; }
+            #veh-hint { bottom: 12px; font-size: 12px; padding: 5px 10px; }
+            #wheel-debug { top: 8px !important; right: 8px !important; font-size: 13px !important; padding: 5px 8px !important; }
+            #joystick-area { bottom: 10px; left: 24px; width: 110px; height: 110px; }
+            #fire-button { bottom: 10px; right: 24px; width: 90px; height: 90px; }
+            #enter-button { bottom: 110px; right: 30px; width: 68px; height: 68px; font-size: 14px; }
+            #flip-button { bottom: 125px; right: 110px; width: 48px; height: 48px; }
+        }
         #mobile-controls { pointer-events: none; }
         #joystick-area, #fire-button, #enter-button, #flip-button { pointer-events: auto; }
         #enter-button, #flip-button {
@@ -255,7 +281,7 @@
         #veh-hint {
             position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%);
             display: none; background: rgba(0, 0, 0, 0.7); border: 2px solid #0f0; border-radius: 5px;
-            padding: 8px 14px; font-size: 16px; white-space: nowrap;
+            padding: 8px 14px; font-size: 14px; white-space: normal; text-align: center; width: max-content; max-width: 88vw;
         }
     </style>
 </head>
@@ -282,6 +308,7 @@
             <div>E: Enter / exit vehicle (G: flip direction)</div>
         </div>
         <div id="veh-hint"></div>
+        <div id="wheel-debug" style="position:absolute;top:20px;right:20px;display:none;background:rgba(0,0,0,.75);border:2px solid #fc0;color:#fc0;padding:8px 12px;font-size:16px;border-radius:5px;text-align:right"></div>
         <div id="game-over">
             <h1>GAME OVER</h1>
             <div id="final-stats"></div>
@@ -298,6 +325,8 @@
         <div id="enter-button">ENTER</div>
         <div id="flip-button">FLIP</div>
     </div>
+
+    <div id="rotate-overlay"><div class="phone">&#128241;</div><div>Rotate your phone to landscape</div><button id="rotate-btn">TAP FOR FULLSCREEN LANDSCAPE</button></div>
 
     <div id="loading-screen" style="position:absolute;top:0;left:0;width:100%;height:100%;background:#000;color:#0f0;display:flex;align-items:center;justify-content:center;font-family:'Courier New',monospace;font-size:20px;letter-spacing:1px;z-index:200;">LOADING OPPONENTS...</div>
 
@@ -4161,8 +4190,10 @@
         // Hint text / mobile buttons: "E to enter" near a vehicle, "E to exit" inside one
         function updateDriveUI() {
             let state = '', text = '';
-            if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front') + ' \u00b7 wheels rigged: ' + drive.v.wheels.length; }
+            if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front'); }
             else { const v = nearestVehicle(); if (v) { state = 'near-' + v.key; text = (isMobile ? 'Tap ENTER to get in the ' : 'Press E to enter the ') + VEHICLE_CFG[v.key].name; } }
+            const wd = document.getElementById('wheel-debug');
+            if (wd) { wd.style.display = drive ? 'block' : 'none'; if (drive) wd.innerHTML = 'WHEELS: ' + drive.v.wheels.length + (drive.v.wheels.length ? ' OK' : ' NOT FOUND'); }
             if (state === driveUIState) return;
             driveUIState = state;
             vehHint.style.display = state ? 'block' : 'none'; vehHint.textContent = text;
@@ -4283,6 +4314,19 @@
         }
 
         // Handle window resize
+        // Landscape: fullscreen + orientation lock (Android Chrome needs a tap to allow it)
+        function goLandscape() {
+            const el = document.documentElement;
+            const fs = el.requestFullscreen ? el.requestFullscreen() : (el.webkitRequestFullscreen ? el.webkitRequestFullscreen() : null);
+            Promise.resolve(fs).catch(() => {}).then(() => {
+                if (screen.orientation && screen.orientation.lock) return screen.orientation.lock('landscape');
+            }).catch(() => {});
+        }
+        document.getElementById('rotate-btn').addEventListener('click', goLandscape);
+        if (isMobile) {
+            const once = () => { goLandscape(); window.removeEventListener('click', once); window.removeEventListener('touchend', once); };
+            window.addEventListener('click', once); window.addEventListener('touchend', once);
+        }
         window.addEventListener('resize', () => {
             camera.aspect = window.innerWidth / window.innerHeight;
             camera.updateProjectionMatrix();
