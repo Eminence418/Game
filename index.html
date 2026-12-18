@@ -262,10 +262,11 @@
             #fire-button { bottom: 10px; right: 24px; width: 90px; height: 90px; }
             #enter-button { bottom: 110px; right: 30px; width: 68px; height: 68px; font-size: 14px; }
             #flip-button { bottom: 125px; right: 110px; width: 48px; height: 48px; }
+            #cam-button { bottom: 125px; right: 172px; width: 48px; height: 48px; }
         }
         #mobile-controls { pointer-events: none; }
-        #joystick-area, #fire-button, #enter-button, #flip-button { pointer-events: auto; }
-        #enter-button, #flip-button {
+        #joystick-area, #fire-button, #enter-button, #flip-button, #cam-button { pointer-events: auto; }
+        #enter-button, #flip-button, #cam-button {
             position: absolute; display: none; align-items: center; justify-content: center;
             border-radius: 50%; font-weight: bold; font-family: 'Courier New', monospace;
             touch-action: none; user-select: none; -webkit-user-select: none;
@@ -278,10 +279,56 @@
             bottom: 150px; right: 125px; width: 52px; height: 52px; font-size: 11px;
             background: rgba(255, 200, 0, 0.25); border: 2px solid #fc0; color: #fc0;
         }
+        #cam-button {
+            bottom: 150px; right: 195px; width: 52px; height: 52px; font-size: 11px;
+            background: rgba(0, 200, 255, 0.25); border: 2px solid #0cf; color: #0cf;
+        }
         #veh-hint {
             position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%);
             display: none; background: rgba(0, 0, 0, 0.7); border: 2px solid #0f0; border-radius: 5px;
             padding: 8px 14px; font-size: 14px; white-space: normal; text-align: center; width: max-content; max-width: 88vw;
+        }
+    </style>
+<style>
+        #drive-hud { position: absolute; inset: 0; display: none; pointer-events: none; z-index: 20; font-family: Arial, Helvetica, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+        body.driving #drive-hud { display: block; }
+        body.driving #joystick-area, body.driving #fire-button, body.driving #enter-button, body.driving #flip-button, body.driving #cam-button,
+        body.driving #stats, body.driving .info, body.driving #weapon-info { display: none !important; }
+        body.driving #ammo { right: auto; left: 50%; transform: translateX(-50%); bottom: 36px; padding: 4px 12px; font-size: 14px; }
+        body.driving #health-bar { top: auto; bottom: 14px; left: 50%; transform: translateX(-50%); width: 200px; height: 14px; }
+        body.driving #veh-hint { bottom: 80px; }
+        .dh-ui { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+        .dh-btn { position: absolute; display: flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 50%;
+            background: rgba(18, 20, 26, 0.6); border: 2px solid rgba(255, 255, 255, 0.8); color: #fff; font-size: 20px; line-height: 1; font-weight: 700; }
+        .dh-btn.on, .dh-btn:active { background: rgba(255, 255, 255, 0.38); }
+        #dh-pause { top: 10px; left: 10px; border-radius: 8px; font-size: 18px; letter-spacing: -2px; }
+        #dh-left { position: absolute; left: 10px; top: 70px; width: 46px; }
+        #dh-left .dh-btn { position: relative; margin-bottom: 10px; }
+        #dh-stats { position: absolute; top: 10px; right: 10px; width: 188px; }
+        .dh-row { display: flex; align-items: center; justify-content: flex-end; height: 34px; margin-bottom: 6px; padding: 0 8px 0 14px; background: rgba(20, 24, 30, 0.72);
+            color: #f5b324; font: 700 22px 'Courier New', monospace; clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%); }
+        .dh-row small { font-size: 12px; margin: 0 8px 0 4px; color: #f5b324; }
+        .dh-row i { width: 26px; height: 26px; border-radius: 50%; background: #e9e9e9; color: #222; font-style: normal; font-size: 14px; display: flex; align-items: center; justify-content: center; }
+        #dh-cam { top: 134px; right: 12px; } #dh-retry { top: 188px; right: 12px; }
+        #dh-mirror { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); width: 300px; height: 84px; display: none; border: 4px solid #101216; border-radius: 14px; background: #223; box-shadow: 0 2px 10px #000; }
+        #dh-wheel { position: absolute; left: 14px; bottom: 14px; width: 150px; height: 150px; opacity: 0.88; border-radius: 50%; background: rgba(0, 0, 0, 0.18); }
+        #dh-wheel svg { width: 100%; height: 100%; pointer-events: none; }
+        #dh-gas, #dh-brake { position: absolute; bottom: 14px; border-radius: 8px; border: 2px solid rgba(255, 255, 255, 0.85);
+            background: repeating-linear-gradient(0deg, rgba(235, 235, 235, 0.55) 0 5px, rgba(60, 60, 66, 0.55) 5px 9px); }
+        #dh-gas { right: 14px; width: 66px; height: 128px; } #dh-brake { right: 92px; width: 66px; height: 88px; }
+        #dh-gas.on, #dh-brake.on { background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.85) 0 5px, rgba(120, 120, 130, 0.7) 5px 9px); }
+        #dh-fire { right: 168px; bottom: 14px; width: 66px; height: 66px; font-size: 13px; background: rgba(210, 30, 30, 0.55); border-color: #ff6b5e; }
+        #dh-reload { right: 176px; bottom: 90px; font-size: 15px; }
+        #dh-shift { right: 14px; bottom: 156px; width: 54px; height: 78px; border-radius: 14px; flex-direction: column; font-size: 26px; }
+        #dh-shift small { font-size: 10px; opacity: 0.8; margin-top: 4px; }
+        #dh-nitro { right: 100px; bottom: 112px; width: 58px; height: 58px; font-size: 11px; border-color: #35d0ff; color: #35d0ff; }
+        #dh-paused { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; background: rgba(0, 0, 0, 0.6); color: #fff; font: 700 34px Arial; gap: 10px; pointer-events: auto; z-index: 30; }
+        #dh-paused small { font-size: 15px; font-weight: 400; }
+        @media (max-height: 520px) {
+            #dh-wheel { width: 116px; height: 116px; } #dh-gas { width: 56px; height: 104px; } #dh-brake { width: 56px; height: 74px; right: 80px; }
+            #dh-fire { right: 150px; width: 58px; height: 58px; } #dh-reload { right: 156px; bottom: 80px; }
+            #dh-shift { bottom: 126px; } #dh-nitro { right: 88px; bottom: 96px; width: 50px; height: 50px; } #dh-mirror { width: 240px; height: 68px; }
+            .dh-btn { width: 40px; height: 40px; font-size: 17px; } #dh-left { top: 62px; width: 40px; } #dh-cam { top: 124px; } #dh-retry { top: 172px; }
         }
     </style>
 </head>
@@ -316,6 +363,32 @@
         </div>
     </div>
 
+    <div id="drive-hud">
+        <div class="dh-btn dh-ui" id="dh-pause">&#10073;&#10073;</div>
+        <div id="dh-left">
+            <div class="dh-btn dh-ui" id="dh-exit" title="Get out">&#128682;</div>
+            <div class="dh-btn dh-ui" id="dh-key" title="Engine">&#128273;</div>
+            <div class="dh-btn dh-ui" id="dh-radio" title="Radio">&#128251;</div>
+            <div class="dh-btn dh-ui" id="dh-horn" title="Horn">&#128226;</div>
+        </div>
+        <canvas id="dh-mirror" width="300" height="84"></canvas>
+        <div id="dh-stats">
+            <div class="dh-row"><span id="dh-speed">0</span><small>KMH</small><i>&#9201;</i></div>
+            <div class="dh-row"><span id="dh-time">00:00</span><small></small><i>&#9719;</i></div>
+            <div class="dh-row"><span id="dh-score">0</span><small></small><i>&#9679;</i></div>
+        </div>
+        <div class="dh-btn dh-ui" id="dh-cam" title="Camera (V)">&#128247;</div>
+        <div class="dh-btn dh-ui" id="dh-retry" title="Flip front (G)">&#8635;</div>
+        <div class="dh-btn dh-ui" id="dh-shift"><span id="dh-gear">D</span><small>D / R</small></div>
+        <div class="dh-btn dh-ui" id="dh-nitro">NITRO</div>
+        <div class="dh-btn dh-ui" id="dh-fire">FIRE</div>
+        <div class="dh-btn dh-ui" id="dh-reload">R</div>
+        <div class="dh-ui" id="dh-brake"></div>
+        <div class="dh-ui" id="dh-gas"></div>
+        <div class="dh-ui" id="dh-wheel"><svg viewBox="-50 -50 100 100"><g id="dh-wheel-g"><circle r="40" fill="none" stroke="#ececec" stroke-width="7"/><circle r="9" fill="#ececec"/><path d="M-38 0H-8M8 0H38M0 8V38" stroke="#ececec" stroke-width="7" fill="none"/><path d="M0 -44v9" stroke="#ff4d3d" stroke-width="5"/></g></svg></div>
+    </div>
+    <div id="dh-paused"><div>PAUSED</div><small>tap anywhere to resume</small></div>
+
     <!-- Mobile Touch Controls -->
     <div id="mobile-controls">
         <div id="joystick-area">
@@ -324,6 +397,7 @@
         <div id="fire-button">FIRE</div>
         <div id="enter-button">ENTER</div>
         <div id="flip-button">FLIP</div>
+        <div id="cam-button">CAM</div>
     </div>
 
     <div id="rotate-overlay"><div class="phone">&#128241;</div><div>Rotate your phone to landscape</div><button id="rotate-btn">TAP FOR FULLSCREEN LANDSCAPE</button></div>
@@ -2206,6 +2280,110 @@
             environmentObjects.push(o);
         }
 
+        // ---- Driver: a low-poly person in the Cadillac's driver seat (left-hand drive) ----
+        // Positions are in the car model's own space (metres): +z = nose, +x = car's left, ground at y = -0.22.
+        // Measured from the FBX: seat cushion top y~0.35, seat back z~-0.3, wheel centre (0.36, 0.72, 0.41), ceiling y~1.08.
+        const CAD_WHEEL_C = [0.36, 0.72, 0.41], CAD_WHEEL_N = [0, 0.39, 0.92];   // steering wheel centre and axis
+        function makeCadillacDriver() {
+            const g = new THREE.Group(); g.name = 'driver';
+            const skin = new THREE.MeshLambertMaterial({ color: 0xc69674 }), shirt = new THREE.MeshLambertMaterial({ color: 0x33424f }),
+                  pants = new THREE.MeshLambertMaterial({ color: 0x1c1f26 }), shoe = new THREE.MeshLambertMaterial({ color: 0x0d0d0d }),
+                  hair = new THREE.MeshLambertMaterial({ color: 0x17120e });
+            const up = new THREE.Vector3(0, 1, 0), tmp = new THREE.Vector3(), V = (x, y, z) => new THREE.Vector3(x, y, z);
+            const unit = (r0, r1, mat) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, 1, 10), mat); g.add(m); return m; };   // unit-length tube, stretched by put()
+            const put = (m, a, b) => {
+                m.position.copy(a).add(b).multiplyScalar(0.5); m.scale.y = Math.max(0.001, a.distanceTo(b));
+                m.quaternion.setFromUnitVectors(up, tmp.copy(b).sub(a).normalize());
+            };
+            const limb = (a, b, r0, r1, mat) => { const m = unit(r0, r1, mat); put(m, a, b); return m; };
+            const ball = (p, r, mat, sx, sy, sz) => {
+                const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 9), mat);
+                m.position.copy(p); m.scale.set(sx || 1, sy || 1, sz || 1); g.add(m); return m;
+            };
+            const X = 0.36;                                   // driver's seat centre line
+            const hip = V(X, 0.43, 0.01), sh = V(X, 0.79, -0.12);
+            const torso = limb(hip, sh, 0.15, 0.165, shirt); torso.name = 'torso'; torso.scale.z = 0.62;
+            ball(hip, 0.15, pants, 1, 0.7, 0.8).name = 'torso';
+            limb(V(X, 0.82, -0.13), V(X, 0.89, -0.17), 0.04, 0.036, skin).name = 'head';
+            const head = V(X, 0.96, -0.19);
+            ball(head, 0.09, skin, 0.92, 1.1, 1).name = 'head';
+            const cap = new THREE.Mesh(new THREE.SphereGeometry(0.097, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), hair);
+            cap.position.set(X, head.y + 0.012, head.z - 0.008); cap.rotation.x = -0.25; cap.name = 'head'; g.add(cap);
+            ball(V(X, head.y - 0.01, head.z - 0.045), 0.082, hair, 1, 1, 0.9).name = 'head';
+            // legs
+            [-1, 1].forEach(side => {
+                const hx = X + side * 0.095;
+                const knee = V(hx + side * 0.015, 0.45, 0.41), ankle = V(hx + side * 0.01, 0.14, 0.52), toe = V(hx + side * 0.01, 0.10, 0.68);
+                limb(V(hx, 0.42, 0.02), knee, 0.075, 0.058, pants); ball(knee, 0.058, pants);
+                limb(knee, ankle, 0.056, 0.042, pants);
+                limb(ankle, toe, 0.05, 0.042, shoe); ball(ankle, 0.05, shoe);
+            });
+            // arms: hands hold the wheel at 9 and 3 o'clock and follow it when it turns
+            const C = V(...CAD_WHEEL_C), N = V(...CAD_WHEEL_N).normalize(), RX = V(1, 0, 0), RU = new THREE.Vector3().crossVectors(N, RX);
+            const arms = [-1, 1].map(side => {
+                const shoulder = V(X + side * 0.18, 0.77, -0.12);
+                ball(shoulder, 0.058, shirt).name = 'torso';
+                return { side, shoulder, upper: unit(0.05, 0.043, shirt), fore: unit(0.042, 0.034, skin), eb: ball(V(0, 0, 0), 0.043, shirt), hb: ball(V(0, 0, 0), 0.04, skin) };
+            });
+            g.userData.setSteer = (phi) => {
+                const c = Math.cos(phi), sn = Math.sin(phi);
+                arms.forEach(A => {
+                    const hand = C.clone().addScaledVector(RX, c * 0.17 * A.side).addScaledVector(RU, sn * 0.17 * A.side).addScaledVector(N, -0.03);
+                    const mid = A.shoulder.clone().add(hand).multiplyScalar(0.5), L = 0.27, d = A.shoulder.distanceTo(hand) / 2;
+                    const off = Math.sqrt(Math.max(0.0004, L * L - d * d));
+                    const elbow = mid.add(V(A.side * 0.4, -1, 0).normalize().multiplyScalar(off));
+                    put(A.upper, A.shoulder, elbow); put(A.fore, elbow, hand);
+                    A.eb.position.copy(elbow); A.hb.position.copy(hand);
+                });
+            };
+            g.userData.setSteer(0);
+            g.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+            g.visible = false;   // parked cars are empty; the driver appears while you drive
+            return g;
+        }
+        // Make the Cadillac's own steering wheel and gauge needles move. Hub / axis numbers come from the FBX (model space).
+        const CAD_GAUGES = { tach: [0.413, 0.713, 0.695], speed: [0.301, 0.713, 0.695], fuel: [0.233, 0.681, 0.682] }, CAD_GAUGE_N = [0.02, 0.39, -0.92];
+        function rigCadillacCockpit(v, root) {
+            root.updateMatrixWorld(true);
+            const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+            const pivotFor = (pos, meshes) => {
+                const pv = new THREE.Group(); pv.position.set(pos[0], pos[1], pos[2]); root.add(pv);
+                meshes.forEach(m => {
+                    const rel = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
+                    rel.premultiply(new THREE.Matrix4().makeTranslation(-pos[0], -pos[1], -pos[2]));
+                    if (m.parent) m.parent.remove(m);
+                    pv.add(m); rel.decompose(m.position, m.quaternion, m.scale);
+                });
+                return pv;
+            };
+            const all = []; root.traverse(o => { if (o.isMesh) all.push(o); });
+            const rig = { nSteer: new THREE.Vector3(...CAD_WHEEL_N).normalize(), nGauge: new THREE.Vector3(...CAD_GAUGE_N).normalize() };
+            const sw = all.filter(o => /^sw_/.test(o.name));
+            if (sw.length) rig.steer = pivotFor(CAD_WHEEL_C, sw);
+            ['tach', 'speed', 'fuel'].forEach(k => {
+                const n = all.filter(o => new RegExp(k + '_min_gauge_needle', 'i').test(o.name));
+                if (n.length) rig[k] = pivotFor(CAD_GAUGES[k], n);
+            });
+            v.rig = rig;
+        }
+        function updateCockpitRig(v, d, cfg) {
+            const r = v.rig; if (!r) return;
+            const phi = -(d.steerAng / (cfg.maxSteer || 0.6)) * 1.5;   // left turn = wheel turns anticlockwise for the driver
+            if (r.steer) r.steer.quaternion.setFromAxisAngle(r.nSteer, phi);
+            if (v.driver && v.driver.userData.setSteer) v.driver.userData.setSteer(phi);
+            const kmh = Math.abs(d.speed) * 216, rel = Math.min(1.6, Math.abs(d.speed) / cfg.max);
+            const gearPos = (rel * 5) % 1, rpm = Math.min(1, 0.12 + 0.62 * gearPos + 0.12 * Math.min(1, rel * 3) + (d.engineOff ? -0.12 : 0));
+            const sweep = (f, span) => -(f * span - 0.35);   // needles are modelled near the zero mark; sweep clockwise from there
+            if (r.speed) r.speed.quaternion.setFromAxisAngle(r.nGauge, sweep(Math.min(1.3, kmh / 180), 4.2));
+            if (r.tach) r.tach.quaternion.setFromAxisAngle(r.nGauge, sweep(d.engineOff ? 0 : rpm, 4.2));
+            if (r.fuel) r.fuel.quaternion.setFromAxisAngle(r.nGauge, sweep(Math.max(0, Math.min(1, player.health / player.maxHealth)), 2.2));
+        }
+        function resetCockpitRig(v) {
+            const r = v.rig; if (!r) return;
+            ['steer', 'speed', 'tach', 'fuel'].forEach(k => { if (r[k]) r[k].quaternion.identity(); });
+            if (v.driver && v.driver.userData.setSteer) v.driver.userData.setSteer(0);
+        }
+
         // ---- Vehicles: the visible model plus an invisible box that blocks walking and bullets ----
         const vehicles = [];   // every placed vehicle: { key, g, proxy, longAxis, hl, hw }
         function placeVehicle(tpl, x, z, y, yaw, longShrink, targetLen, key) {
@@ -2233,9 +2411,10 @@
             if (FAVELA.active) fvRegister(proxy, false); else environmentObjects.push(proxy);
             sceneryColliders = null; navVis = null;
             if (key) {
-                const v = { key, g, proxy, body, wheels: [], longAxis: size.x >= size.z ? 'x' : 'z', hl: Math.max(size.x, size.z) / 2, hw: Math.min(size.x, size.z) / 2 };
+                const v = { key, g, proxy, body, root, wheels: [], longAxis: size.x >= size.z ? 'x' : 'z', hl: Math.max(size.x, size.z) / 2, hw: Math.min(size.x, size.z) / 2 };
                 vehicles.push(v);
                 if (key !== 'tank') { try { rigVehicleWheels(v, root, size); } catch (err) { console.warn('Wheel rigging failed for ' + key, err); } }
+                if (key === 'cadillac') { try { v.driver = makeCadillacDriver(); root.add(v.driver); rigCadillacCockpit(v, root); } catch (err) { console.warn('Driver failed for ' + key, err); } }   // added after wheel rigging so it can't confuse it
             }
         }
 
@@ -2439,6 +2618,7 @@
         function resetVehicleVisual(v) {
             v.wheels.forEach(w => { w.steer.rotation.y = 0; });
             v.body.rotation.set(0, 0, 0);
+            resetCockpitRig(v);
         }
         // Vehicle files sit next to this page (or under ASSET_BASE). The Ural truck is optional:
         // if ural_4320.glb is missing, the simple box truck stays in the arena instead.
@@ -2471,17 +2651,18 @@
             root.updateMatrixWorld(true);
             const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), conv = new Map(), groups = new Map();
             const cv = (m) => { let n = conv.get(m); if (!n) { n = fbxCarMaterial(m); conv.set(m, n); } return n; };
-            const keep = /wheel_wheel|rotor|caliper/i;   // wheels, discs and calipers stay separate so they can be animated
+            const keep = /wheel_wheel|rotor|caliper|gauge_needle/i; const steerGroups = new Map();   // steering wheel parts merge on their own so the wheel can turn   // wheels, discs and calipers stay separate so they can be animated
             const meshes = []; root.traverse(o => { if (o.isMesh) meshes.push(o); });
             meshes.forEach(o => {
                 o.material = Array.isArray(o.material) ? o.material.map(cv) : cv(o.material);
                 o.castShadow = false; o.receiveShadow = false;
                 if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
                 if (keep.test(o.name) || Array.isArray(o.material)) return;
-                let g = groups.get(o.material); if (!g) { g = []; groups.set(o.material, g); } g.push(o);
+                const gm = /steering_wheel/i.test(o.name) ? steerGroups : groups;
+                let g = gm.get(o.material); if (!g) { g = []; gm.set(o.material, g); } g.push(o);
             });
             const mat = new THREE.Matrix4(), nm = new THREE.Matrix3(), p = new THREE.Vector3(), q = new THREE.Vector3();
-            groups.forEach((list, material) => {
+            const mergeGroups = (gmap, prefix) => gmap.forEach((list, material) => {
                 let count = 0; const geos = list.map(o => { const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry; count += g.attributes.position.count; return g; });
                 const pos = new Float32Array(count * 3), nor = new Float32Array(count * 3), uv = new Float32Array(count * 2);
                 let vi = 0;
@@ -2499,14 +2680,81 @@
                 geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
                 geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
                 geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-                const mesh = new THREE.Mesh(geo, material); mesh.name = 'merged_' + material.name; root.add(mesh);
+                const mesh = new THREE.Mesh(geo, material); mesh.name = prefix + material.name; root.add(mesh);
             });
+            mergeGroups(groups, 'merged_'); mergeGroups(steerGroups, 'sw_');
             root.updateMatrixWorld(true);
+        }
+
+        // ---- Car scattering: "best candidate" sampling. Draw a handful of valid spots over the whole area and keep
+        // the one farthest from every car already placed, so the cars end up spread out in different parts of the map.
+        const SCATTER_RADIUS = 240;
+        function scatterStreetSpot(clear) {
+            const cx = player.position.x, cz = player.position.z;
+            let best = null, bestScore = -1, found = 0;
+            for (let t = 0; t < 500 && found < 16; t++) {
+                const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * SCATTER_RADIUS;
+                const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+                if (Math.hypot(x - cx, z - cz) < 14) continue;
+                const g = favelaStreetSpot(x, z);
+                if (g === null) continue;
+                let ok = true;
+                for (let k = 0; k < 8 && ok; k++) {
+                    const gg = favelaStreetSpot(x + FV_DIRS[k].x * clear, z + FV_DIRS[k].z * clear);
+                    if (gg === null || Math.abs(gg - g) > 0.8) ok = false;
+                }
+                if (!ok) continue;
+                found++;
+                let dmin = 1e9;
+                for (const v of vehicles) dmin = Math.min(dmin, Math.hypot(v.g.position.x - x, v.g.position.z - z));
+                if (dmin < 18) continue;   // never bunch up
+                if (dmin > bestScore) { bestScore = dmin; best = { x, z, y: g }; }
+            }
+            return best;
+        }
+        function scatterArenaSpot(clear) {
+            let best = null, bestScore = -1;
+            const probe = new THREE.Vector3();
+            for (let t = 0; t < 200; t++) {
+                const x = (Math.random() - 0.5) * 260, z = (Math.random() - 0.5) * 260;
+                if (Math.hypot(x, z) < 20) continue;
+                if (enterableBuildings.some(b => x > b.minX - clear && x < b.maxX + clear && z > b.minZ - clear && z < b.maxZ + clear)) continue;
+                probe.set(x, 0, z);
+                try { pushOutOfScenery(probe, clear); } catch (err) {}
+                if (Math.hypot(probe.x - x, probe.z - z) > 0.01) continue;   // something solid is in the way
+                let dmin = 1e9;
+                for (const v of vehicles) dmin = Math.min(dmin, Math.hypot(v.g.position.x - x, v.g.position.z - z));
+                if (dmin < 22) continue;
+                if (dmin > bestScore) { bestScore = dmin; best = { x, z }; }
+            }
+            return best;
+        }
+        // Park along the street: find the direction in which the road runs and line the car's long side up with it
+        const _roadModelCache = new Map();
+        function vehRoadYaw(model, x, z) {
+            let longX = _roadModelCache.get(model);
+            if (longX === undefined) {
+                model.updateMatrixWorld(true);
+                const sz = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+                longX = sz.x >= sz.z; _roadModelCache.set(model, longX);
+            }
+            const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+            for (const k of order) {
+                const d = FV_DIRS[k];
+                let open = true;
+                for (const s of [-16, -8, 8, 16]) if (favelaStreetSpot(x + d.x * s, z + d.z * s) === null) { open = false; break; }
+                if (open) {
+                    const yaw = longX ? Math.atan2(-d.z, d.x) : Math.atan2(d.x, d.z);
+                    return yaw + (Math.random() < 0.5 ? Math.PI : 0);
+                }
+            }
+            return Math.random() * Math.PI * 2;
         }
         function loadVehicles() {
             const loader = new THREE.GLTFLoader();
             const spots = FAVELA.active ? null : [[48, -3, 0.2, 'tank'], [-8, 4, 0.6, 'car'], [-30, -4, 0.3, 'truck'], [-16, -14, 1.2, 'cadillac']];
-            const want = FAVELA.active ? [['tank', 1], ['car', 2], ['truck', 1], ['cadillac', 2]] : [['tank', 1], ['car', 1], ['truck', 1], ['cadillac', 1]];
+            // more cars, spread over the whole playable area instead of piled up near the start
+            const want = FAVELA.active ? [['tank', 1], ['car', 3], ['truck', 2], ['cadillac', 3]] : [['tank', 1], ['car', 2], ['truck', 1], ['cadillac', 2]];
             want.forEach(([key, n]) => {
                 const done = (model) => {
                     if (key === 'cadillac') prepareCadillac(model); else fvPrepare(model, null);
@@ -2520,12 +2768,18 @@
                         const shrink = key === 'tank' ? 0.8 : 0.95, clear = key === 'tank' ? 7 : key === 'truck' ? 6 : 4;
                         const len = key === 'truck' ? 7.3 : 0;   // Ural-4320 is about 7.3 m long
                         if (FAVELA.active) {
-                            const s = favelaOpenSpot(12, 70, clear);
-                            if (s) placeVehicle(model, s.x, s.z, s.y, Math.random() * Math.PI * 2, shrink, len, key);
+                            // the first Cadillac stays near the start so there is always one to grab; the rest are scattered
+                            let s = (i === 0 && key === 'cadillac') ? favelaOpenSpot(12, 70, clear) : scatterStreetSpot(clear);
+                            if (!s) s = favelaOpenSpot(12, 150, clear);
+                            if (s) placeVehicle(model, s.x, s.z, s.y, vehRoadYaw(model, s.x, s.z), shrink, len, key);
                             else console.warn('No open street spot for ' + key);
                         } else {
-                            const sp = spots.find(q => q[3] === key);
-                            placeVehicle(model, sp[0], sp[1], 0, sp[2], shrink, len, key);
+                            const sp = i === 0 ? spots.find(q => q[3] === key) : null;
+                            if (sp) placeVehicle(model, sp[0], sp[1], 0, sp[2], shrink, len, key);
+                            else {
+                                const a = scatterArenaSpot(clear);
+                                if (a) placeVehicle(model, a.x, a.z, 0, Math.random() * Math.PI * 2, shrink, len, key);
+                            }
                         }
                     }
                 };
@@ -2760,7 +3014,7 @@
         // Touch look: drag a finger anywhere else on the screen to aim
         let lookTouchId = null, lookLastX = 0, lookLastY = 0;
         const TOUCH_LOOK_SENS = 0.006;
-        const onControl = (el) => el && el.closest && (el.closest('#joystick-area') || el.closest('#fire-button') || el.closest('#enter-button') || el.closest('#flip-button'));
+        const onControl = (el) => el && el.closest && (el.closest('#joystick-area') || el.closest('#fire-button') || el.closest('#enter-button') || el.closest('#flip-button') || el.closest('.dh-ui'));
         window.addEventListener('touchstart', (e) => {
             for (const t of e.changedTouches) {
                 if (lookTouchId === null && !onControl(t.target)) {
@@ -2790,6 +3044,18 @@
             onFireStart();
         });
 
+        let fireLookId = null, fireLookX = 0, fireLookY = 0;
+        const fireLook = (t) => {   // shared by both fire buttons: drag while holding to aim
+            player.yaw -= (t.clientX - fireLookX) * TOUCH_LOOK_SENS;
+            player.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, player.pitch - (t.clientY - fireLookY) * TOUCH_LOOK_SENS));
+            fireLookX = t.clientX; fireLookY = t.clientY;
+            if (typeof drive !== 'undefined' && drive) drive.idle = 0;   // keep the chase camera from drifting back while aiming
+        };
+        fireButton.addEventListener('touchstart', (e) => { const t = e.changedTouches[0]; fireLookId = t.identifier; fireLookX = t.clientX; fireLookY = t.clientY; }, { passive: true });
+        fireButton.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for (const t of e.changedTouches) if (t.identifier === fireLookId) fireLook(t);
+        }, { passive: false });
         fireButton.addEventListener('touchend', () => {
             fireButton.classList.remove('active');
             isFiring = false;
@@ -2809,7 +3075,7 @@
         canvas.addEventListener('click', () => canvas.requestPointerLock?.());
 
         document.addEventListener('mousedown', (e) => {
-            if (e.button === 0) { isFiring = true; onFireStart(); }
+            if (e.button === 0 && !(e.target.closest && e.target.closest('.dh-ui'))) { isFiring = true; onFireStart(); }
         });
 
         document.addEventListener('mouseup', (e) => {
@@ -3067,6 +3333,11 @@
                 this.position = pickEnemySpawn();
                 this.navTimer = Math.random() * 0.25;
                 this.navTarget = null;
+                // Some enemies are drivers: they start beside a parked car, jump in and drive at the player
+                this.vehicle = null; this.drv = null; this.carTarget = null;
+                this.carTimer = Math.random() * 0.5; this.boardCooldown = 0;
+                this.isDriver = Math.random() < 0.55;
+                if (this.isDriver && FAVELA.ready) { try { const sp = vehSpawnBeside(); if (sp) this.position.copy(sp); } catch (err) {} }
 
                 // Use the articulated soldier (hip, knee, shoulder and elbow joints) instead of the
                 // static embedded model, so the enemy walks and moves like a real person
@@ -3416,6 +3687,8 @@
                     this.updateDeath(dt);
                     return;
                 }
+                if (this.vehicle) { this.updateDriving(dt); return; }
+                this.boardCooldown -= dt;
 
                 // Move toward player, but only in the horizontal plane — the player
                 // spawns at y=0 while enemies spawn at y=1, so a raw 3D direction
@@ -3439,6 +3712,21 @@
                 if (this.navTarget) {
                     direction.set(this.navTarget.x - this.position.x, 0, this.navTarget.z - this.position.z).normalize();
                 }
+
+                // Drivers far from the player run to the nearest free car and get in
+                if (this.isDriver && this.boardCooldown <= 0 && distance > 28 && player.isAlive) {
+                    this.carTimer -= dt;
+                    if (this.carTimer <= 0 || (this.carTarget && !vehFree(this.carTarget))) {
+                        this.carTimer = 0.6;
+                        this.carTarget = vehFindFreeNear(this.position.x, this.position.z, 45);
+                    }
+                    if (this.carTarget) {
+                        if (vehDistance(this.carTarget, this.position) < 1.8) { this.boardCar(this.carTarget); return; }
+                        const cx = this.carTarget.g.position.x, cz = this.carTarget.g.position.z;
+                        direction.set(cx - this.position.x, 0, cz - this.position.z).normalize();
+                        this.navTarget = { x: cx, z: cz };
+                    }
+                } else this.carTarget = null;
 
                 // Stop right at melee range so they don't walk through the camera
                 let moving = distance > 1.0;
@@ -3599,6 +3887,103 @@
                 }
             }
 
+            boardCar(v) {
+                this.vehicle = v; v.enemy = this; this.carTarget = null;
+                // the parked box leaves the world while it drives (it would block itself); bullets use it as a hit box instead
+                const i = environmentObjects.indexOf(v.proxy);
+                if (i >= 0) environmentObjects.splice(i, 1);
+                if (FAVELA.active) fvUnregister(v.proxy);
+                sceneryColliders = null; navVis = null;
+                v.proxy.userData.enemyRef = this;
+                this.mesh.visible = false;
+                if (this.prone && this.setProne) this.setProne(false);
+                if (v.driver) v.driver.visible = true;
+                this.drv = { speed: 0, steerAng: 0, yawRate: 0, lastSpeed: 0, np: 0, lean: 0, think: 0, goal: null, rev: 0, revSteer: 1,
+                             stuck: 0, bail: 0, noRoad: 0, hitCd: 0, age: 0, rammed: false, exitWait: 1.4 };
+            }
+
+            exitCar(dead) {
+                const v = this.vehicle; if (!v) return;
+                this.vehicle = null; v.enemy = null; v.proxy.userData.enemyRef = undefined;
+                v.g.updateMatrixWorld(true);
+                if (FAVELA.active) fvRegister(v.proxy, false); else environmentObjects.push(v.proxy);
+                sceneryColliders = null; navVis = null;
+                resetVehicleVisual(v);
+                if (v.driver) v.driver.visible = false;
+                const s = vehExitSpot(v);
+                this.position.set(s.x, s.y + 1, s.z);
+                this.mesh.position.set(this.position.x, this.position.y - 0.04, this.position.z);
+                this.mesh.visible = true;
+                this.boardCooldown = dead ? 0 : 30;   // after getting out he fights on foot for a while
+                this.carTarget = null; this.drv = null;
+            }
+
+            updateDriving(dt) {
+                const v = this.vehicle, cfg = VEHICLE_CFG[v.key], g = v.g, d = this.drv;
+                const dx = player.position.x - g.position.x, dz = player.position.z - g.position.z, dist = Math.hypot(dx, dz);
+                const f = vehFwd(v, aiF), psi = Math.atan2(f.x, f.z);
+                d.hitCd -= dt; d.age += dt;
+
+                // where to steer: the open heading closest to the straight line at the player (stays on roads / out of walls)
+                d.think -= dt;
+                if (d.think <= 0) {
+                    d.think = 0.2;
+                    const base = Math.atan2(dx, dz);
+                    const open = (h) => {
+                        const sx = Math.sin(h), sz = Math.cos(h);
+                        return aiRoadOpen(g.position.x + sx * 7, g.position.z + sz * 7, g.position.y) && aiRoadOpen(g.position.x + sx * 14, g.position.z + sz * 14, g.position.y);
+                    };
+                    let goal = null;
+                    if (open(base)) goal = base;
+                    else if (d.goal !== null && Math.abs(aiWrap(d.goal - base)) < 1.3 && open(d.goal)) goal = d.goal;
+                    else for (const o of [0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6, 2.2, -2.2]) { if (open(base + o)) { goal = base + o; break; } }
+                    d.goal = goal;
+                }
+
+                // controls
+                let thr = 0, steer = 0;
+                const closing = dist < 16;
+                if (d.rammed) { thr = -1; d.exitWait -= dt; }
+                else if (d.rev > 0) { d.rev -= dt; thr = -1; steer = d.revSteer; }
+                else if (d.goal === null) {
+                    thr = -1; d.noRoad += dt;
+                    if (d.noRoad > 0.6) { d.rev = 1.1; d.revSteer = Math.random() < 0.5 ? 1 : -1; d.noRoad = 0; d.bail++; }
+                } else {
+                    d.noRoad = 0;
+                    const err = aiWrap(d.goal - psi);
+                    steer = Math.max(-1, Math.min(1, err * 2.2));
+                    const want = cfg.max * 0.62 * (1 - Math.min(0.7, Math.abs(err) * 0.55));
+                    if (closing && !(Math.abs(err) < 0.3 && d.speed > 0.2)) thr = -1;      // slow down, unless lined up for a run-over
+                    else thr = d.speed < want ? 1 : (d.speed > want + 0.04 ? -0.4 : 0);
+                }
+
+                const pushed = aiDriveStep(v, cfg, d, thr, steer);
+
+                // stuck? back up and try another way
+                if (pushed > 0.02) d.stuck += dt * 2;
+                else if (Math.abs(d.speed) < 0.04 && thr > 0 && d.rev <= 0) d.stuck += dt;
+                else d.stuck = Math.max(0, d.stuck - dt);
+                if (d.stuck > 1.2 && d.rev <= 0) { d.rev = 1.2; d.revSteer = Math.random() < 0.5 ? 1 : -1; d.stuck = 0; d.bail++; }
+
+                // run the player over
+                if (!d.rammed && d.hitCd <= 0 && player.isAlive && d.speed > 0.12 && Math.abs(player.position.y - g.position.y) < 3 &&
+                    vehDistance(v, player.position) < (drive ? 2.2 : 1.0)) {
+                    d.hitCd = 1.5; d.rammed = true;
+                    player.health -= drive ? 12 * drive.cfg.armor : player.maxHealth * 0.3;
+                    hitFlash = 0.5; updateHealth();
+                    if (drive) drive.speed *= 0.5;
+                    if (player.health <= 0) gameOver();
+                }
+
+                this.position.set(g.position.x, g.position.y + 1, g.position.z);
+                this.mesh.position.set(this.position.x, this.position.y - 0.04, this.position.z);
+                animateVehicle(v, cfg, d, d.speed - d.lastSpeed); d.lastSpeed = d.speed;
+                updateCockpitRig(v, d, cfg);
+
+                // arrived (or can't get any closer): get out and fight on foot
+                if ((closing && Math.abs(d.speed) < 0.07 && d.age > 1) || (d.rammed && (Math.abs(d.speed) < 0.07 || d.exitWait <= 0)) || d.bail >= 4) this.exitCar(false);
+            }
+
             takeDamage(amount) {
                 this.health -= amount;
                 // Flinch when hit so the enemy visibly reacts to being shot
@@ -3609,6 +3994,7 @@
             // Kick off the "fall down and lie on the ground" death sequence
             // instead of instantly vanishing.
             die() {
+                if (this.vehicle) this.exitCar(true);   // the driver is thrown out of the car
                 this.isDying = true;
                 this.deathElapsed = 0;
                 this.deathStandY = this.position.y - 0.04;
@@ -3814,7 +4200,6 @@
 
         // Called whenever the trigger (mouse / fire button / key) goes down.
         function onFireStart() {
-            if (drive) return;   // no shooting from inside a vehicle
             initAudio();
             clearTimeout(fireHoldTimeout);
             fireHoldTimeout = setTimeout(() => {
@@ -3843,7 +4228,11 @@
             // Muzzle Flash — spawn at the barrel tip, not floating in front of the camera
             const direction = new THREE.Vector3(0, 0, -1);
             direction.applyQuaternion(camera.quaternion);
-            const muzzleWorldPos = weaponModel.localToWorld(new THREE.Vector3(0, 0.01, -0.8));
+            let muzzleWorldPos;
+            if (drive) {   // shots leave from the car: just ahead of the eyes inside, or the roof line in chase view
+                if (drive.cockpit) muzzleWorldPos = camera.position.clone().addScaledVector(direction, 0.9).add(new THREE.Vector3(0, -0.18, 0));
+                else { const cf = vehFwd(drive.v, new THREE.Vector3()); muzzleWorldPos = drive.v.g.position.clone().add(new THREE.Vector3(cf.x * 0.4, 1.5, cf.z * 0.4)); }
+            } else muzzleWorldPos = weaponModel.localToWorld(new THREE.Vector3(0, 0.01, -0.8));
             particleSystem.createMuzzleFlash(muzzleWorldPos, direction);
 
             // Weapon recoil animation
@@ -3856,7 +4245,7 @@
             const raycaster = new THREE.Raycaster();
             raycaster.set(camera.position, direction);
 
-            const intersects = raycaster.intersectObjects(enemies.map(e => e.mesh), true);
+            const intersects = raycaster.intersectObjects(enemies.map(e => e.vehicle ? e.vehicle.proxy : e.mesh), true);
             // An enemy behind a wall or building can't be hit through it
             let blockedByScenery = false;
             if (intersects.length > 0) {
@@ -3870,7 +4259,7 @@
                     // Blood splatter at hit location
                     particleSystem.createBloodSplatter(intersects[0].point);
 
-                    hitEnemy.takeDamage(1);
+                    hitEnemy.takeDamage(hitEnemy.vehicle ? VEHICLE_CFG[hitEnemy.vehicle.key].armor : 1);   // a car soaks up some of the damage
                     player.score += 10;
 
                     if (hitEnemy.health <= 0 && !hitEnemy.isDying) {
@@ -4104,7 +4493,7 @@
         function nearestVehicle() {
             let best = null, bd = 3;
             for (const v of vehicles) {
-                if (Math.abs(player.position.y - v.g.position.y) > 3) continue;
+                if (v.enemy || Math.abs(player.position.y - v.g.position.y) > 3) continue;
                 const d = vehDistance(v, player.position);
                 if (d < bd) { bd = d; best = v; }
             }
@@ -4136,9 +4525,13 @@
             if (FAVELA.active) fvUnregister(v.proxy);
             sceneryColliders = null; navVis = null;
             drive = { v, cfg, speed: 0, idle: 999, steerAng: 0, yawRate: 0, lastSpeed: 0, np: 0, lean: 0 };
+            if (v.driver) v.driver.visible = true;   // you are the driver now
+            Object.assign(drive, { gear: 'D', nitro: 1, time: 0, engineOff: false });
+            vctl.gas = vctl.brake = vctl.nitro = vctl.horn = false; vctl.steer = 0;
+            document.body.classList.add('driving');
             isFiring = false; onFireStop();
             weaponModel.visible = false;
-            ['crosshair', 'ammo', 'weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+            ['weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });   // crosshair + ammo stay: you can shoot from the car
             fireButton.style.display = 'none';
             const f = vehFwd(v, drvTmp);
             player.yaw = Math.atan2(-f.x, -f.z); player.pitch = -0.22;
@@ -4169,10 +4562,17 @@
             player.position.copy(spot || fallback || v.g.position);
             player.pitch = 0;
             weaponModel.visible = true;
-            ['crosshair', 'ammo', 'weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = ''; });
+            ['weapon-info'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = ''; });
             fireButton.style.display = '';
             stopEngine();
             resetVehicleVisual(v);
+            if (drive.cockpit) setCockpit(false);
+            document.body.classList.remove('driving');
+            vctl.gas = vctl.brake = vctl.nitro = vctl.horn = false; vctl.steer = 0;
+            if (typeof stopHorn === 'function') stopHorn();
+            if (radioTimer) toggleRadio();
+            if (paused) setPause(false);
+            if (v.driver) v.driver.visible = false;
             drive = null;
         }
 
@@ -4182,6 +4582,14 @@
             const v = nearestVehicle();
             if (v) enterVehicle(v);
         }
+        function setCockpit(on) {
+            if (!drive || !drive.v.driver) return;
+            drive.cockpit = on;
+            drive.v.driver.children.forEach(o => { if (o.name === 'head' || o.name === 'torso') o.visible = !on; });
+            player.pitch = on ? -0.02 : -0.22;
+            camera.fov = on ? 80 : 75; camera.updateProjectionMatrix();
+        }
+        function toggleCockpit() { if (drive) setCockpit(!drive.cockpit); }
         function flipForward() {
             if (!drive) return;
             drive.cfg.flip = !drive.cfg.flip; drive.speed = 0;
@@ -4190,10 +4598,13 @@
         window.addEventListener('keydown', (e) => {
             if (e.repeat) return;
             const k = e.key.toLowerCase();
-            if (k === 'e') toggleVehicle(); else if (k === 'g') flipForward();
+            if (k === 'e') toggleVehicle(); else if (k === 'g') flipForward(); else if (k === 'v' || k === 'c') toggleCockpit();
         });
         enterBtn.addEventListener('touchstart', (e) => { e.preventDefault(); toggleVehicle(); });
         flipBtn.addEventListener('touchstart', (e) => { e.preventDefault(); flipForward(); });
+        const camBtn = document.getElementById('cam-button');
+        camBtn.addEventListener('touchstart', (e) => { e.preventDefault(); toggleCockpit(); });
+        camBtn.addEventListener('click', toggleCockpit);
 
         function updateDrive() {
             const v = drive.v, cfg = drive.cfg, g = v.g;
@@ -4205,8 +4616,14 @@
             if (keys['a'] || keys['arrowleft']) steer += 1;
             if (keys['d'] || keys['arrowright']) steer -= 1;
             if (joystickX !== 0 || joystickY !== 0) { thr += -joystickY; steer += -joystickX; }
+            if (vctl.gas) thr += drive.gear === 'R' ? -1 : 1;           // on-screen pedals; R flips them
+            if (vctl.brake) thr += drive.gear === 'R' ? 1 : -1;
+            steer += vctl.steer;                                        // on-screen wheel
+            if (drive.engineOff) thr = 0;
             thr = Math.max(-1, Math.min(1, thr)); steer = Math.max(-1, Math.min(1, steer));
 
+            const nit = !drive.engineOff && drive.gear !== 'R' && (vctl.nitro || keys['shift']) && drive.nitro > 0.01;
+            if (nit) drive.nitro = Math.max(0, drive.nitro - 0.0045); else drive.nitro = Math.min(1, drive.nitro + 0.0008);
             // ---- speed ----
             const braking = (thr > 0 && drive.speed < 0) || (thr < 0 && drive.speed > 0);
             if (thr !== 0) {   // engine power fades as you approach top speed; brakes are strong
@@ -4219,8 +4636,11 @@
                 const gAcc = -0.012 * fwdSlope / Math.sqrt(1 + fwdSlope * fwdSlope);
                 if (!(thr === 0 && Math.abs(drive.speed) < 0.02 && Math.abs(gAcc) < 0.004)) drive.speed += gAcc;
             }
+            if (nit) drive.speed += 0.013;                                  // nitro kick
             if (keys[' ']) drive.speed *= 0.9;
-            drive.speed = Math.max(-cfg.rev, Math.min(cfg.max, drive.speed));
+            const topSpd = cfg.max * (nit ? 1.5 : 1);
+            if (drive.speed > topSpd) drive.speed = Math.max(topSpd, drive.speed - 0.012);   // ease back down after nitro
+            drive.speed = Math.max(-cfg.rev, drive.speed);
 
             // ---- steering (left = positive yaw; cars need to be rolling, the tank pivots on the spot) ----
             if (cfg.pivot) {
@@ -4302,6 +4722,8 @@
                 engGain.gain.value = 0.035 + 0.04 * Math.abs(thr);
             }
 
+            updateCockpitRig(v, drive, cfg);
+
             // ---- chase camera: orbit with the mouse / a finger drag, drifts back behind when left alone ----
             if (mouse.deltaX || mouse.deltaY || lookTouchId !== null) drive.idle = 0; else drive.idle++;
             if (Math.abs(drive.speed) > 0.05 && drive.idle > 90) {
@@ -4310,6 +4732,14 @@
                 dy = Math.atan2(Math.sin(dy), Math.cos(dy));
                 player.yaw += dy * 0.04;
                 player.pitch += (-0.22 - player.pitch) * 0.04;
+            }
+            if (drive.cockpit && v.driver) {   // ---- inside view: eyes at the driver's head, hands on the wheel ----
+                g.updateMatrixWorld(true);
+                const eye = v.root.localToWorld(drvTmp.set(0.36, 0.99, -0.06));
+                camera.rotation.order = 'YXZ';
+                camera.rotation.y = player.yaw; camera.rotation.x = Math.max(-1.2, Math.min(0.9, player.pitch + 0.2));
+                camera.position.copy(eye);
+                return;
             }
             const cp = Math.cos(player.pitch), sp = Math.sin(player.pitch);
             const tx = g.position.x, ty = g.position.y + cfg.camH * 0.45, tz = g.position.z;
@@ -4326,10 +4756,257 @@
             camera.position.set(tx + cdx * dist, Math.max(ty + cdy * dist, g.position.y + 0.8), tz + cdz * dist);
         }
 
+        // =====================================================================
+        // ENEMY DRIVERS: some enemies start next to a parked car, get in, and drive at the player.
+        // They steer along open road (never into walls), back up when stuck, and get out when they arrive.
+        // Shooting the car hurts the driver (the car's armour soaks up part of each hit).
+        // =====================================================================
+        const aiF = new THREE.Vector3(), aiP = new THREE.Vector3();
+        const aiWrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+        function vehFree(v) { return !!v && !v.enemy && v.key !== 'tank' && !(drive && drive.v === v); }
+        function vehFindFreeNear(x, z, maxD) {
+            let best = null, bd = maxD;
+            for (const v of vehicles) {
+                if (!vehFree(v)) continue;
+                const d = Math.hypot(v.g.position.x - x, v.g.position.z - z);
+                if (d < bd) { bd = d; best = v; }
+            }
+            return best;
+        }
+        // A free spot on the ground beside a vehicle (ground height, not eye height)
+        function vehExitSpot(v) {
+            v.g.updateMatrixWorld(true);
+            const th = v.g.rotation.y, c = Math.cos(th), sn = Math.sin(th);
+            const hx = v.longAxis === 'x' ? v.hl : v.hw, hz = v.longAxis === 'x' ? v.hw : v.hl;
+            const offs = [[0, hz + 1.3], [0, -(hz + 1.3)], [hx + 1.3, 0], [-(hx + 1.3), 0]];
+            let spot = null, fallback = null;
+            for (const [lx, lz] of offs) {
+                const x = v.g.position.x + lx * c + lz * sn, z = v.g.position.z - lx * sn + lz * c;
+                let y = v.g.position.y;
+                if (FAVELA.active) { const gy = favelaGroundAt(x, z, v.g.position.y + 2, 8); if (gy === null) continue; y = gy; }
+                const t = new THREE.Vector3(x, y, z), t2 = t.clone();
+                try { pushOutOfScenery(t2, 0.4); } catch (err) {}
+                if (!fallback) fallback = t2;
+                if (t2.distanceTo(t) < 0.05) { spot = t; break; }
+            }
+            return (spot || fallback || v.g.position.clone()).clone();
+        }
+        function vehSpawnBeside() {
+            const cand = vehicles.filter(v => vehFree(v) && Math.hypot(v.g.position.x - player.position.x, v.g.position.z - player.position.z) > 40);
+            if (!cand.length) return null;
+            const s = vehExitSpot(cand[Math.floor(Math.random() * cand.length)]);
+            s.y += 1;
+            return s;
+        }
+        // Is there drivable ground here? (model maps: road surface with headroom; arena: nothing solid in the way)
+        function aiRoadOpen(x, z, y) {
+            if (FAVELA.active) { const g = favelaStreetSpot(x, z); return g !== null && Math.abs(g - y) < 2; }
+            if (Math.abs(x) > 140 || Math.abs(z) > 140) return false;
+            aiP.set(x, y, z);
+            try { pushOutOfScenery(aiP, 1.8); } catch (err) {}
+            return Math.hypot(aiP.x - x, aiP.z - z) < 0.01;
+        }
+        // Same car physics as the player's updateDrive(), driven by thr/steer instead of the keyboard. Returns how far scenery pushed it back.
+        function aiDriveStep(v, cfg, d, thr, steer) {
+            const g = v.g;
+            const braking = (thr > 0 && d.speed < 0) || (thr < 0 && d.speed > 0);
+            if (thr !== 0) {
+                const t = Math.min(1, Math.abs(d.speed) / (thr > 0 ? cfg.max : cfg.rev));
+                d.speed += cfg.acc * thr * (braking ? 2.5 : (1 - 0.75 * t * t));
+            } else { d.speed *= cfg.drag; if (Math.abs(d.speed) < 0.004) d.speed = 0; }
+            if (FAVELA.active && d.slopeLong !== undefined) {
+                const fwdSlope = d.slopeLong * (cfg.flip ? -1 : 1);
+                const gAcc = -0.012 * fwdSlope / Math.sqrt(1 + fwdSlope * fwdSlope);
+                if (!(thr === 0 && Math.abs(d.speed) < 0.02 && Math.abs(gAcc) < 0.004)) d.speed += gAcc;
+            }
+            if (d.speed > cfg.max) d.speed = Math.max(cfg.max, d.speed - 0.012);
+            d.speed = Math.max(-cfg.rev, d.speed);
+
+            const k = Math.min(1, Math.abs(d.speed) / cfg.max);
+            const target = steer * cfg.maxSteer * (1 - 0.78 * k);
+            d.steerAng += (target - d.steerAng) * (steer !== 0 ? 0.16 : 0.22);
+            d.yawRate = d.speed * Math.tan(d.steerAng) / vehWheelbase(v, cfg);
+            g.rotation.y += d.yawRate;
+
+            const f = vehFwd(v, aiF);
+            const ox = g.position.x, oz = g.position.z;
+            g.position.x += f.x * d.speed; g.position.z += f.z * d.speed;
+            if (!FAVELA.active) {
+                g.position.x = Math.max(-145, Math.min(145, g.position.x));
+                g.position.z = Math.max(-145, Math.min(145, g.position.z));
+            }
+            const th = g.rotation.y;
+            const ax = v.longAxis === 'x' ? Math.cos(th) : Math.sin(th), az = v.longAxis === 'x' ? -Math.sin(th) : Math.cos(th);
+            const rad = Math.max(0.8, v.hw * 0.9), span = Math.max(0, v.hl - rad);
+            const samples = span > 0.3 ? [-span, 0, span] : [0];
+            let pushed = 0;
+            try {
+                for (let it = 0; it < 2; it++) for (const t of samples) {
+                    aiP.set(g.position.x + ax * t, g.position.y + (d.slopeLong || 0) * t, g.position.z + az * t);
+                    const px = aiP.x, pz = aiP.z;
+                    if (pushOutOfScenery(aiP, rad)) {
+                        g.position.x += aiP.x - px; g.position.z += aiP.z - pz;
+                        pushed += Math.hypot(aiP.x - px, aiP.z - pz);
+                    }
+                }
+            } catch (err) {}
+            if (pushed > 0.02) d.speed *= 0.6;
+            if (FAVELA.active) {
+                const nw = v.wheels.length;
+                const a = nw ? v.wheels.reduce((q, w) => q + Math.abs(w.c), 0) / nw : v.hl * 0.62;
+                const tw = nw ? v.wheels.reduce((q, w) => q + Math.abs(w.lat), 0) / nw : v.hw * 0.8;
+                const cy = Math.cos(g.rotation.y), sy = Math.sin(g.rotation.y), lg = v.longAxis === 'x';
+                const hh = {}; let sum = 0, cnt = 0;
+                for (const sl of [1, -1]) for (const ss of [1, -1]) {
+                    const lx = lg ? sl * a : ss * tw, lz = lg ? ss * tw : sl * a;
+                    const wx = g.position.x + lx * cy + lz * sy, wz = g.position.z - lx * sy + lz * cy;
+                    const h = favelaGroundAt(wx, wz, g.position.y + 1.4, 5);
+                    hh[sl + ',' + ss] = h; if (h !== null) { sum += h; cnt++; }
+                }
+                if (cnt < 2) { g.position.x = ox; g.position.z = oz; d.speed *= 0.3; pushed += 0.05; }
+                else {
+                    const avg = sum / cnt, fh = (kk) => hh[kk] === null ? avg : hh[kk];
+                    if (avg + 0.03 - g.position.y > 0.9) { g.position.x = ox; g.position.z = oz; d.speed *= 0.3; pushed += 0.05; }
+                    else {
+                        g.position.y = (avg + 0.03 >= g.position.y) ? avg + 0.03 : Math.max(avg + 0.03, g.position.y - 0.4);
+                        const rise = (fh('1,1') + fh('1,-1') - fh('-1,1') - fh('-1,-1')) / 2;
+                        const side = (fh('1,1') + fh('-1,1') - fh('1,-1') - fh('-1,-1')) / 2;
+                        d.slopeLong = rise / (2 * a);
+                        const cl = (q) => Math.max(-0.7, Math.min(0.7, q));
+                        const pitch = cl(Math.atan(rise / (2 * a))), roll = cl(Math.atan(side / (2 * tw)));
+                        const tx = lg ? 0 : -pitch, tz = lg ? pitch : roll, ty = lg ? -roll : 0;
+                        g.rotation.x += ((lg ? ty : tx) - g.rotation.x) * 0.25;
+                        g.rotation.z += (tz - g.rotation.z) * 0.25;
+                    }
+                }
+            }
+            return pushed;
+        }
+
+        // =====================================================================
+        // DRIVING HUD: pause, speed / time / score, on-screen wheel + pedals, gear, nitro, horn, radio, key, camera, rear-view mirror
+        // =====================================================================
+        const vctl = { gas: false, brake: false, nitro: false, horn: false, steer: 0 };
+        let paused = false, radioTimer = null, radioStep = 0, hornNodes = null;
+        const $ = (id) => document.getElementById(id);
+        const pausedEl = $('dh-paused');
+        function setPause(p) {
+            paused = p; pausedEl.style.display = p ? 'flex' : 'none';
+            if (p) { try { document.exitPointerLock && document.exitPointerLock(); } catch (e) {} if (audioCtx) audioCtx.suspend(); }
+            else if (audioCtx) audioCtx.resume();
+        }
+        $('dh-pause').addEventListener('pointerdown', (e) => { e.preventDefault(); if (drive) setPause(true); });
+        pausedEl.addEventListener('pointerdown', (e) => { e.preventDefault(); setPause(false); });
+        window.addEventListener('keydown', (e) => { if (e.repeat || !drive) return; const k = e.key.toLowerCase(); if (k === 'p') setPause(!paused); });
+
+        const hold = (el, key, onChange) => {
+            const on = (e) => { e.preventDefault(); vctl[key] = true; el.classList.add('on'); if (onChange) onChange(true); };
+            const off = () => { vctl[key] = false; el.classList.remove('on'); if (onChange) onChange(false); };
+            el.addEventListener('pointerdown', on);
+            ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => el.addEventListener(t, off));
+        };
+        function startHorn() {
+            try {
+                initAudio(); if (!audioCtx || hornNodes) return;
+                const gn = audioCtx.createGain(); gn.gain.value = 0.07; gn.connect(audioCtx.destination);
+                const os = [392, 494].map(f => { const o = audioCtx.createOscillator(); o.type = 'square'; o.frequency.value = f; o.connect(gn); o.start(); return o; });
+                hornNodes = { gn, os };
+            } catch (err) { hornNodes = null; }
+        }
+        function stopHorn() { if (!hornNodes) return; try { hornNodes.os.forEach(o => o.stop()); hornNodes.gn.disconnect(); } catch (e) {} hornNodes = null; }
+        hold($('dh-gas'), 'gas'); hold($('dh-brake'), 'brake'); hold($('dh-nitro'), 'nitro');
+        const dhFire = $('dh-fire');
+        dhFire.addEventListener('pointerdown', (e) => {
+            e.preventDefault(); dhFire.classList.add('on'); isFiring = true; onFireStart();
+            fireLookId = e.pointerId; fireLookX = e.clientX; fireLookY = e.clientY;
+            try { dhFire.setPointerCapture(e.pointerId); } catch (err) {}
+        });
+        dhFire.addEventListener('pointermove', (e) => { if (e.pointerId === fireLookId && isFiring) fireLook(e); });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => dhFire.addEventListener(t, () => { if (!isFiring) return; dhFire.classList.remove('on'); isFiring = false; onFireStop(); }));
+        $('dh-reload').addEventListener('pointerdown', (e) => {
+            e.preventDefault(); if (!drive || player.ammo >= player.maxAmmo) return;
+            initAudio(); player.ammo = player.maxAmmo; updateAmmo(); playReloadSound();
+        });
+        hold($('dh-horn'), 'horn', (on) => { if (on) startHorn(); else stopHorn(); });
+
+        const RADIO_NOTES = [0, 3, 7, 10, 12, 10, 7, 3, 0, 5, 8, 12, 15, 12, 8, 5];
+        function toggleRadio() {
+            if (radioTimer) { clearInterval(radioTimer); radioTimer = null; $('dh-radio').classList.remove('on'); return false; }
+            initAudio(); if (!audioCtx) return false;
+            radioTimer = setInterval(() => {
+                const t = audioCtx.currentTime, o = audioCtx.createOscillator(), gn = audioCtx.createGain();
+                o.type = 'triangle'; o.frequency.value = 110 * Math.pow(2, RADIO_NOTES[radioStep++ % RADIO_NOTES.length] / 12);
+                gn.gain.setValueAtTime(0.05, t); gn.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+                o.connect(gn); gn.connect(audioCtx.destination); o.start(t); o.stop(t + 0.25);
+            }, 240);
+            $('dh-radio').classList.add('on'); return true;
+        }
+        $('dh-radio').addEventListener('pointerdown', (e) => { e.preventDefault(); toggleRadio(); });
+        $('dh-key').addEventListener('pointerdown', (e) => {
+            e.preventDefault(); if (!drive) return;
+            drive.engineOff = !drive.engineOff; $('dh-key').classList.toggle('on', drive.engineOff);
+            if (drive.engineOff) stopEngine(); else startEngine();
+        });
+        $('dh-exit').addEventListener('pointerdown', (e) => { e.preventDefault(); if (drive) exitVehicle(); });
+        $('dh-cam').addEventListener('pointerdown', (e) => { e.preventDefault(); toggleCockpit(); });
+        $('dh-retry').addEventListener('pointerdown', (e) => { e.preventDefault(); flipForward(); });
+        $('dh-shift').addEventListener('pointerdown', (e) => {
+            e.preventDefault(); if (!drive || Math.abs(drive.speed) > 0.08) return;   // only shift when (almost) stopped
+            drive.gear = drive.gear === 'D' ? 'R' : 'D'; $('dh-gear').textContent = drive.gear;
+        });
+
+        // on-screen steering wheel: drag round it (about 120 degrees each way), springs back when released
+        const wheelEl = $('dh-wheel'), wheelG = $('dh-wheel-g');
+        let wheelId = null, wheelRot = 0, wheelLast = 0;
+        const wheelAng = (e) => { const r = wheelEl.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
+        wheelEl.addEventListener('pointerdown', (e) => { e.preventDefault(); wheelId = e.pointerId; try { wheelEl.setPointerCapture(e.pointerId); } catch (err) {} wheelLast = wheelAng(e); });
+        wheelEl.addEventListener('pointermove', (e) => {
+            if (e.pointerId !== wheelId) return;
+            const a = wheelAng(e); let d = a - wheelLast; d = Math.atan2(Math.sin(d), Math.cos(d)); wheelLast = a;
+            wheelRot = Math.max(-2.1, Math.min(2.1, wheelRot + d));
+            vctl.steer = -wheelRot / 2.1;                  // clockwise = right = negative steer
+        });
+        const wheelUp = (e) => { if (e.pointerId === wheelId) wheelId = null; };
+        wheelEl.addEventListener('pointerup', wheelUp); wheelEl.addEventListener('pointercancel', wheelUp);
+
+        function updateDriveHud() {
+            if (!drive) return;
+            if (wheelId === null && wheelRot !== 0) { wheelRot *= 0.82; if (Math.abs(wheelRot) < 0.01) wheelRot = 0; vctl.steer = -wheelRot / 2.1; }
+            drive.time += 1 / 60;
+            $('dh-speed').textContent = Math.round(Math.abs(drive.speed) * 216);
+            const t = Math.floor(drive.time); $('dh-time').textContent = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+            $('dh-score').textContent = player.score;
+            const shown = wheelId !== null ? wheelRot : -(drive.steerAng / (drive.cfg.maxSteer || 0.6)) * 1.6;
+            wheelG.setAttribute('transform', 'rotate(' + (shown * 57.3).toFixed(1) + ')');
+            const nb = $('dh-nitro'); nb.style.background = 'conic-gradient(rgba(53,208,255,0.75) ' + Math.round(drive.nitro * 100) + '%, rgba(18,20,26,0.6) 0)';
+            $('dh-cam').style.display = drive.v.driver ? 'flex' : 'none';
+        }
+
+        // rear-view mirror (cockpit view only): second camera at the back of the car, drawn mirrored into a small canvas
+        const mirrorCv = $('dh-mirror'), mirrorCtx = mirrorCv.getContext('2d'), rearCam = new THREE.PerspectiveCamera(55, 300 / 84, 0.1, 400), mirrorSize = new THREE.Vector2();
+        let mirrorFrame = 0;
+        function renderMirror() {
+            if (!drive || !drive.cockpit || paused) { mirrorCv.style.display = 'none'; return; }
+            mirrorCv.style.display = 'block';
+            if (mirrorFrame++ & 1) return;   // every other frame is plenty
+            const v = drive.v, g = v.g, f = vehFwd(v, new THREE.Vector3());
+            rearCam.position.set(g.position.x - f.x * (v.hl + 0.1), g.position.y + 1.15, g.position.z - f.z * (v.hl + 0.1));
+            rearCam.rotation.order = 'YXZ'; rearCam.rotation.set(0.03, Math.atan2(f.x, f.z), 0);
+            const cv = renderer.domElement, pr = renderer.getPixelRatio(), w = mirrorCv.width, h = mirrorCv.height;
+            renderer.getSize(mirrorSize);
+            renderer.setScissorTest(true); renderer.setViewport(0, 0, w, h); renderer.setScissor(0, 0, w, h);
+            renderer.render(scene, rearCam);
+            renderer.setScissorTest(false); renderer.setViewport(0, 0, mirrorSize.x, mirrorSize.y);
+            mirrorCtx.save(); mirrorCtx.scale(-1, 1);
+            mirrorCtx.drawImage(cv, 0, cv.height - h * pr, w * pr, h * pr, -w, 0, w, h);
+            mirrorCtx.restore();
+        }
+
         // Hint text / mobile buttons: "E to enter" near a vehicle, "E to exit" inside one
         function updateDriveUI() {
+            updateDriveHud();
             let state = '', text = '';
-            if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front'); }
+            if (drive) { state = 'drive'; text = (isMobile ? 'Joystick drives \u00b7 EXIT to get out \u00b7 FLIP if it drives backwards' : 'E: exit \u00b7 V: inside view \u00b7 W/S gas+brake \u00b7 A/D steer \u00b7 Space handbrake \u00b7 G: flip front'); }
             else { const v = nearestVehicle(); if (v) { state = 'near-' + v.key; text = (isMobile ? 'Tap ENTER to get in the ' : 'Press E to enter the ') + VEHICLE_CFG[v.key].name; } }
             const wd = document.getElementById('wheel-debug');
             if (wd) { wd.style.display = drive ? 'block' : 'none'; if (drive) wd.innerHTML = 'WHEELS: ' + drive.v.wheels.length + (drive.v.wheels.length ? (drive.v.wheelsGenerated ? ' (BUILT)' : ' OK') : ' NOT FOUND'); }
@@ -4338,6 +5015,7 @@
             vehHint.style.display = state ? 'block' : 'none'; vehHint.textContent = text;
             enterBtn.style.display = state ? 'flex' : 'none'; enterBtn.textContent = drive ? 'EXIT' : 'ENTER';
             flipBtn.style.display = drive ? 'flex' : 'none';
+            camBtn.style.display = drive && drive.v.driver ? 'flex' : 'none';
         }
 
         // Game Loop
@@ -4393,7 +5071,7 @@
             updateDriveUI();
 
             // Reload
-            if (!drive && keys['r'] && player.ammo < player.maxAmmo) {
+            if (keys['r'] && player.ammo < player.maxAmmo) {
                 initAudio();
                 player.ammo = player.maxAmmo;
                 updateAmmo();
@@ -4402,7 +5080,7 @@
 
             // Hold-to-fire: keep shooting on a fixed cadence while the
             // trigger (mouse button / fire button) is held down
-            if (!drive && isFiring && player.isAlive && !isShootingCooldown && player.ammo > 0) {
+            if (isFiring && player.isAlive && !isShootingCooldown && player.ammo > 0) {
                 shoot();
                 isShootingCooldown = true;
                 setTimeout(() => isShootingCooldown = false, 100);
@@ -4448,7 +5126,8 @@
 
         function animate() {
             requestAnimationFrame(animate);
-            update();
+            if (!paused) update();
+            renderMirror();
             renderer.render(scene, camera);
         }
 
