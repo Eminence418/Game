@@ -2297,7 +2297,7 @@
             const inv = new THREE.Matrix4().copy(g.matrixWorld).invert();
             const longX = v.longAxis === 'x', H = size.y, halfW = v.hw;
             const tokens = (n) => (n || '').replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
-            const GOOD = /^(wheel|wheels|tire|tires|tyre|tyres|rim|rims|hubcap|hubcaps|hub|hubs|rueda|ruedas|reifen|felge|felgen|pneu|pneus|jante|jantes|llanta|llantas|roda|rodas)$/;
+            const GOOD = /^(wheel|wheels|tire|tires|tyre|tyres|rim|rims|hubcap|hubcaps|hub|hubs|rueda|ruedas|reifen|felge|felgen|pneu|pneus|jante|jantes|llanta|llantas|roda|rodas|neumatico|neumaticos|llantas)$/;
             const GOODSTART = /^(wheel|tire|tyre)/;
             const BAD = /steer|arch|well|housing|spare|brake|caliper|disc|mud|fender|guard|axle|suspens|shock|spring/i;
             const isGood = (n) => tokens(n).some(t => GOOD.test(t) || GOODSTART.test(t));
