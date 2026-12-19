@@ -3880,8 +3880,11 @@
                 }
 
                 // Melee damage when very close
-                if (distance < 2) {
-                    player.health -= 2;
+                this.meleeCd = (this.meleeCd || 0) - dt;
+                if (distance < 2 && this.meleeCd <= 0 && player.isAlive) {
+                    this.meleeCd = 1.0;   // one swing per second
+                    player.health -= drive ? 4 * drive.cfg.armor : 5;
+                    hitFlash = 0.3;
                     updateHealth();
                     if (player.health <= 0) gameOver();
                 }
@@ -4528,6 +4531,7 @@
             if (v.driver) v.driver.visible = true;   // you are the driver now
             Object.assign(drive, { gear: 'D', nitro: 1, time: 0, engineOff: false });
             vctl.gas = vctl.brake = vctl.nitro = vctl.horn = false; vctl.steer = 0;
+            if (window.resetWheel) window.resetWheel();
             document.body.classList.add('driving');
             isFiring = false; onFireStop();
             weaponModel.visible = false;
@@ -4569,6 +4573,7 @@
             if (drive.cockpit) setCockpit(false);
             document.body.classList.remove('driving');
             vctl.gas = vctl.brake = vctl.nitro = vctl.horn = false; vctl.steer = 0;
+            if (window.resetWheel) window.resetWheel();
             if (typeof stopHorn === 'function') stopHorn();
             if (radioTimer) toggleRadio();
             if (paused) setPause(false);
@@ -4653,7 +4658,8 @@
                 const target = steer * cfg.maxSteer * (1 - 0.78 * k);
                 drive.steerAng += (target - drive.steerAng) * (steer !== 0 ? 0.16 : 0.22);
                 const skid = keys[' '] && Math.abs(drive.speed) > 0.2 ? 1.5 : 1;   // handbrake turn
-                drive.yawRate = drive.speed * Math.tan(drive.steerAng) / vehWheelbase(v, cfg) * skid;
+                const ys = Math.abs(drive.speed) < 0.12 && thr !== 0 ? Math.sign(drive.speed || thr) * 0.12 : drive.speed;   // keep some turning authority at crawl speed
+                drive.yawRate = ys * Math.tan(drive.steerAng) / vehWheelbase(v, cfg) * skid;
                 g.rotation.y += drive.yawRate;
             }
 
@@ -4681,7 +4687,7 @@
                     }
                 }
             } catch (err) { if (!window.__driveCollisionWarned) { window.__driveCollisionWarned = true; console.warn('Vehicle collision disabled:', err); } }
-            if (pushed > 0.02) drive.speed *= 0.6;   // scraping or crashing costs speed
+            if (pushed > 0.02) drive.speed *= 0.85;   // scraping or crashing costs speed (gentler so you can still steer out)
             if (FAVELA.active) {
                 // sample the ground under all four wheels: height = average, pitch/roll = the slope between them
                 const nw = v.wheels.length;
@@ -4968,6 +4974,9 @@
         });
         const wheelUp = (e) => { if (e.pointerId === wheelId) wheelId = null; };
         wheelEl.addEventListener('pointerup', wheelUp); wheelEl.addEventListener('pointercancel', wheelUp);
+        wheelEl.addEventListener('lostpointercapture', wheelUp);
+        window.addEventListener('blur', () => { wheelId = null; });
+        window.resetWheel = () => { wheelId = null; wheelRot = 0; vctl.steer = 0; };
 
         function updateDriveHud() {
             if (!drive) return;
