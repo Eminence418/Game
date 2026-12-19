@@ -2795,8 +2795,218 @@
             nola: { file: 'new_orleans.glb', scale: 1, spawn: { x: -32, z: -103 }, street: /asphalt|dirt_road/i }
         };
 
+
+        // =====================================================================
+        // EXTRAS ON EVERY MAP: a furnished bedroom with two characters standing inside it.
+        // room.glb, japanese_school_girl_v24.glb and slavya__everlasting_summer.glb sit next to this page
+        // (same as the other big models). They are loaded exactly as exported: full-size textures,
+        // nothing is downscaled or recompressed.
+        // =====================================================================
+        const EXTRAS = {
+            room: 'room.glb',
+            chars: [
+                { file: 'japanese_school_girl_v24.glb', height: 1.55, at: [-0.9, 0.3] },
+                { file: 'slavya__everlasting_summer.glb', height: 1.65, at: [0.9, 0.5] }
+            ],
+            door: [-1.9, 2.5],      // the doorway, in the room's own space (+z side)
+            size: [6.4, 5.4]        // room width (x) and depth (z) including the walls
+        };
+        const extraParse = (file) => fetchGlb(file).then(buf => new Promise((res, rej) => new THREE.GLTFLoader().parse(buf, '', res, rej)));
+
+        // Same colour handling as the rest of the game (linear output); lit materials become cheap Lambert so
+        // metallic parts don't go black without an environment map. The texture images themselves are untouched.
+        function extraMaterials(root) {
+            const cache = new Map();
+            const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1);
+            const tex = (t) => { if (t) { t.encoding = THREE.LinearEncoding; t.anisotropy = aniso; t.needsUpdate = true; } };
+            const conv = (m) => {
+                if (!m) return m;
+                if (cache.has(m)) return cache.get(m);
+                let n = m;
+                tex(m.map); tex(m.emissiveMap);
+                if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) {
+                    n = new THREE.MeshLambertMaterial({
+                        map: m.map || null, color: m.color ? m.color.clone() : 0xffffff,
+                        emissive: m.emissive ? m.emissive.clone() : 0x000000, emissiveMap: m.emissiveMap || null,
+                        emissiveIntensity: m.emissiveIntensity === undefined ? 1 : m.emissiveIntensity,
+                        side: m.side, transparent: m.transparent, opacity: m.opacity, alphaTest: m.alphaTest,
+                        depthWrite: m.depthWrite, vertexColors: m.vertexColors
+                    });
+                    n.name = m.name || '';
+                }
+                cache.set(m, n);
+                return n;
+            };
+            root.traverse(o => {
+                if (!o.isMesh) return;
+                o.castShadow = false; o.receiveShadow = false;
+                if (o.isSkinnedMesh) o.frustumCulled = false;
+                o.material = Array.isArray(o.material) ? o.material.map(conv) : conv(o.material);
+            });
+        }
+
+        // World-space bounds of a model in its current pose (skinned meshes are measured after skinning)
+        function extraBounds(root) {
+            root.updateMatrixWorld(true);
+            const box = new THREE.Box3(), v = new THREE.Vector3();
+            root.traverse(o => {
+                if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+                const pos = o.geometry.attributes.position;
+                if (o.isSkinnedMesh && o.skeleton && typeof o.boneTransform === 'function') {
+                    o.skeleton.update();
+                    for (let i = 0; i < pos.count; i++) { o.boneTransform(i, v); v.applyMatrix4(o.matrixWorld); box.expandByPoint(v); }
+                } else {
+                    for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld); box.expandByPoint(v); }
+                }
+            });
+            return box;
+        }
+
+        // Scale a character to a real-world height; origin ends up at the middle of its feet
+        function extraFitCharacter(root, height) {
+            let box = extraBounds(root);
+            const h = box.max.y - box.min.y;
+            if (h > 1e-6) root.scale.multiplyScalar(height / h);
+            box = extraBounds(root);
+            root.position.set(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
+            const g = new THREE.Group(); g.add(root);
+            return g;
+        }
+
+        // Swing the bedroom door open (outwards, about its hinge) so the room can be walked into
+        function extraOpenDoor(root) {
+            let door = null;
+            root.traverse(o => { if (!door && /House_Demo_004/.test(o.name || '')) door = o; });
+            if (!door) return;
+            root.updateMatrixWorld(true);
+            const bb = new THREE.Box3().setFromObject(door);
+            const pivot = new THREE.Object3D();
+            pivot.position.set(bb.min.x, 0, (bb.min.z + bb.max.z) / 2);
+            root.add(pivot); pivot.updateMatrixWorld(true);
+            pivot.attach(door);
+            pivot.rotation.y = -Math.PI / 2;
+            pivot.updateMatrixWorld(true);
+        }
+
+        function extraPickArena() {
+            const half = Math.max(EXTRAS.size[0], EXTRAS.size[1]) / 2 + 3, boxes = [];
+            environmentObjects.forEach(o => {
+                if (!o.isMesh || !o.geometry || /Plane|Circle/.test(o.geometry.type)) return;
+                const b = new THREE.Box3().setFromObject(o);
+                if (!b.isEmpty() && b.max.y > 0.3) boxes.push(b);
+            });
+            const probe = new THREE.Box3();
+            for (let r = 18; r <= 100; r += 6) for (let k = 0; k < 16; k++) {
+                const a = k * Math.PI / 8 + r * 0.37, x = Math.cos(a) * r, z = Math.sin(a) * r;
+                if (Math.abs(x) > 125 || Math.abs(z) > 125 || Math.hypot(x - 65, z + 20) < 55) continue;   // keep off the factory
+                probe.set(new THREE.Vector3(x - half, -1, z - half), new THREE.Vector3(x + half, 6, z + half));
+                if (!boxes.some(b => b.intersectsBox(probe))) return { x, z, y: 0.03 };
+            }
+            return null;
+        }
+        function extraPickModel() {
+            for (const [a, b, c] of [[18, 70, 4.5], [10, 120, 3.5], [8, 180, 2.5], [8, 250, 1.5]]) {
+                const s = favelaOpenSpot(a, b, c);
+                if (s) return s;
+            }
+            return null;
+        }
+
+        function extrasStart(mode) {
+            const spawn = { x: player.position.x, z: player.position.z };
+            const spot = mode === 'arena' ? extraPickArena() : extraPickModel();
+            let yaw = 0, hold = null;
+            if (spot) {
+                yaw = Math.atan2(spawn.x - spot.x, spawn.z - spot.z);          // doorway faces where you start
+                if (mode === 'arena') yaw = Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);   // keeps wall boxes square
+                if (mode === 'arena') {
+                    enterableBuildings.push({ minX: spot.x - 4.6, maxX: spot.x + 4.6, minZ: spot.z - 4.6, maxZ: spot.z + 4.6 });
+                } else {
+                    // the floor sits above the highest ground under the room
+                    const c = Math.cos(yaw), s = Math.sin(yaw), gs = [spot.y];
+                    for (const [lx, lz] of [[0, 0], [-3, -2.5], [3, -2.5], [-3, 2.5], [3, 2.5]]) {
+                        const g = favelaGroundAt(spot.x + lx * c + lz * s, spot.z - lx * s + lz * c, spot.y + 1.2, 4);
+                        if (g !== null) gs.push(g);
+                    }
+                    spot.y = Math.max(...gs) + 0.05;
+                    // keep cars and spawns off the spot while the models download
+                    hold = new THREE.Mesh(new THREE.BoxGeometry(9, 3, 9), new THREE.MeshBasicMaterial({ visible: false }));
+                    hold.position.set(spot.x, spot.y + 1.8, spot.z); hold.visible = false;
+                    scene.add(hold); hold.updateMatrixWorld(true);
+                    fvRegister(hold, false);
+                }
+            } else console.warn('No clear spot for the bedroom on this map; characters will stand near the start');
+            const safe = (file) => extraParse(file).catch(err => { console.warn('Extra model "' + file + '" failed to load', err); return null; });
+            Promise.all([safe(EXTRAS.room), ...EXTRAS.chars.map(c => safe(c.file))]).then(([room, ...chars]) => {
+                try { extraBuild(mode, spot, yaw, spawn, hold, room, chars); }
+                catch (err) { console.warn('Extras failed to build', err); }
+            });
+        }
+
+        function extraBuild(mode, spot, yaw, spawn, hold, room, chars) {
+            if (hold) { fvUnregister(hold); const i = environmentObjects.indexOf(hold); if (i >= 0) environmentObjects.splice(i, 1); scene.remove(hold); }
+            const holder = new THREE.Group();
+            const proxies = [];
+            const addProxy = (cx, cy, cz, sx, sy, sz) => {
+                const p = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ visible: false }));
+                p.position.set(cx, cy, cz); p.visible = false; holder.add(p); proxies.push(p);
+            };
+            let roomOk = false;
+            if (room && spot) {
+                extraMaterials(room.scene);
+                extraOpenDoor(room.scene);
+                holder.add(room.scene);
+                holder.updateMatrixWorld(true);
+                const meshes = []; room.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+                const b = new THREE.Box3(), sz = new THREE.Vector3(), ct = new THREE.Vector3();
+                meshes.forEach(o => {
+                    b.setFromObject(o); b.getSize(sz); b.getCenter(ct);
+                    const floor = /^Floor/i.test(o.name || '');
+                    if (!floor && Math.max(sz.x, sz.y, sz.z) < 0.7) return;   // small decor: not solid
+                    addProxy(ct.x, ct.y, ct.z, Math.max(sz.x, 0.02), Math.max(sz.y, 0.02), Math.max(sz.z, 0.02));
+                });
+                roomOk = true;
+            }
+            const free = [];   // characters that have no room to stand in
+            chars.forEach((gltf, i) => {
+                if (!gltf) return;
+                const cfg = EXTRAS.chars[i];
+                extraMaterials(gltf.scene);
+                const g = extraFitCharacter(gltf.scene, cfg.height);
+                if (roomOk) {
+                    g.position.set(cfg.at[0], 0, cfg.at[1]);
+                    g.rotation.y = Math.atan2(EXTRAS.door[0] - cfg.at[0], EXTRAS.door[1] - cfg.at[1]);   // face the doorway
+                    holder.add(g); holder.updateMatrixWorld(true);
+                    addProxy(cfg.at[0], cfg.height / 2, cfg.at[1], 0.5, cfg.height, 0.5);
+                } else free.push({ g, h: cfg.height });
+            });
+            if (roomOk) {
+                holder.position.set(spot.x, spot.y, spot.z);
+                holder.rotation.y = yaw;
+                scene.add(holder); holder.updateMatrixWorld(true);
+                proxies.forEach(p => { if (mode === 'arena') environmentObjects.push(p); else fvRegister(p, true); });
+                sceneryColliders = null; navVis = null;
+                console.log('Bedroom placed on ' + mode + ' map at', spot.x.toFixed(1), spot.y.toFixed(1), spot.z.toFixed(1));
+            }
+            // no room (model missing or no space): the characters stand near the start instead
+            free.forEach(({ g, h }, i) => {
+                let p = null;
+                if (mode === 'arena') p = { x: spawn.x + (i ? -5 : 5), z: spawn.z + 9, y: 0 };
+                else p = favelaOpenSpot(5, 40, 1.5);
+                if (!p) return;
+                g.position.set(p.x, p.y, p.z);
+                g.rotation.y = Math.atan2(spawn.x - p.x, spawn.z - p.z);
+                scene.add(g); g.updateMatrixWorld(true);
+                const px = new THREE.Mesh(new THREE.BoxGeometry(0.5, h, 0.5), new THREE.MeshBasicMaterial({ visible: false }));
+                px.position.set(p.x, p.y + h / 2, p.z); px.visible = false; scene.add(px); px.updateMatrixWorld(true);
+                if (mode === 'arena') environmentObjects.push(px); else fvRegister(px, true);
+                sceneryColliders = null;
+            });
+        }
+
         function startArena() {
             FAVELA.active = false;
+            extrasStart('arena');      // bedroom + the two characters
             loadBuildingModels();      // the factory
             loadVehicles();
             FAVELA.ready = true;
@@ -2859,6 +3069,7 @@
                 FAVELA.ready = true;
                 note.remove();
                 console.log('Map "' + key + '" ready: ' + solids.length + ' solid meshes, spawn', sx.toFixed(1), y0.toFixed(1), sz.toFixed(1));
+                extrasStart('model');      // bedroom + the two characters
                 loadVehicles();
                 spawnEnemies();
             }, err => { console.warn('Map failed to load', err); note.textContent = 'Map failed to load'; })).catch(err => { console.warn('Map download failed', err); note.textContent = 'Could not download ' + cfg.file; });
