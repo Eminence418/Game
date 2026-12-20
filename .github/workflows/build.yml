@@ -15,8 +15,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: npm install
-      - run: npx cap add android
+      - name: Copy all game files into www
+        run: |
+          mkdir -p www
+          rsync -a --exclude='.git' --exclude='.github' --exclude='www' --exclude='node_modules' --exclude='android' --exclude='*.tar.gz' --exclude='*.zip' ./ www/
+          ls www | head -50
+      - name: Create Capacitor project
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'CFG'
+          {
+            "appId": "com.eminence.fpsgame",
+            "appName": "FPS Shooter",
+            "webDir": "www"
+          }
+          CFG
+          npx cap add android
       - name: Lock landscape and fullscreen
         run: |
           M=android/app/src/main/AndroidManifest.xml
@@ -30,4 +45,3 @@ jobs:
         with:
           name: fps-shooter-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-          
