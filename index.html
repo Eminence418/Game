@@ -103,10 +103,22 @@
             transition: width 0.2s;
         }
 
+        #ammo-icon {
+            height: 34px;
+            width: 34px;
+            vertical-align: middle;
+            margin-right: 6px;
+            display: none;
+            filter: drop-shadow(0 0 4px rgba(0, 255, 0, 0.6));
+        }
+
+        #ammo.flash { box-shadow: 0 0 18px 4px #0f0; background: rgba(0, 60, 0, 0.8); }
+
         #ammo {
             position: absolute;
             bottom: 30px;
             right: 20px;
+            transition: box-shadow 0.3s, background 0.3s;
             background: rgba(0, 0, 0, 0.7);
             padding: 10px 15px;
             border: 2px solid #0f0;
@@ -345,7 +357,7 @@
         <div id="health-bar">
             <div id="health-fill"></div>
         </div>
-        <div id="ammo">Ammo: <span id="ammo-count">30</span>/120</div>
+        <div id="ammo"><img id="ammo-icon" alt="">Ammo: <span id="ammo-count">30</span>/120</div>
         <div id="weapon-info">M16 Assault Rifle</div>
         <div class="info">
             <div>WASD: Move</div>
@@ -3625,9 +3637,16 @@
             }
 
             attachRifle(model) {
-                const hand = findBone(model, /RightHand$/);
+                this.handBone = findBone(model, /RightHand$/);
+                this.equip(pickEnemyGun());
+            }
+
+            // Put a gun in the right hand: the procedural rifle or any textured weapon that has loaded
+            equip(id) {
+                const hand = this.handBone;
                 if (!hand || !enemyPack.mount) return;
-                const rifle = createEnemyRifle();
+                if (this.gunObj) hand.remove(this.gunObj);
+                const rifle = createEnemyGun(id) || createEnemyRifle();
                 rifle.gun.position.copy(enemyPack.mount.pos);
                 rifle.gun.quaternion.copy(enemyPack.mount.quat);
                 rifle.gun.scale.setScalar(enemyPack.mount.scale);
@@ -3635,9 +3654,37 @@
                 rifle.gun.traverse(o => {
                     if (o.isMesh) { o.userData.enemyRef = this; o.frustumCulled = false; }
                 });
+                this.gunObj = rifle.gun;
+                this.gunId = id;
+                this.gunSlow = (typeof GUN_INFO !== 'undefined' && GUN_INFO[id]) ? GUN_INFO[id].rate / 100 : 1;   // snipers fire slower, SMG-type faster
                 this.muzzle = rifle.muzzle;
                 this.muzzleFlash = rifle.flash;
                 this.flashTimer = 0;
+            }
+
+            // Incoming fire: a shot passing close (or hitting) makes the enemy sidestep out of the line of fire,
+            // or hit the dirt when far away. Shots stopped by cover are ignored.
+            underFire(origin, dir) {
+                if (!this.mixer || this.isDying || this.vehicle || (this.dodgeCd || 0) > 0) return;
+                const chest = new THREE.Vector3(this.position.x, this.position.y + 0.2, this.position.z);
+                const t = chest.clone().sub(origin).dot(dir);
+                if (t < 2 || t > 90) return;                                   // behind the shooter / out of range
+                const off = chest.clone().sub(origin.clone().addScaledVector(dir, t));   // from the bullet line to the enemy
+                if (off.length() > 3) return;                                  // not close enough to notice
+                try { if (segmentBlocked(origin, chest)) return; } catch (e) {}
+                this.dodgeCd = 1.1 + Math.random() * 0.9;
+                if (this.prone) return;
+                const dx = player.position.x - this.position.x, dz = player.position.z - this.position.z;
+                const distance = Math.hypot(dx, dz);
+                if (distance > 14 && this.actions.prone && Math.random() < 0.3) {
+                    this.setProne(true); this.proneTimer = 2 + Math.random() * 2; return;
+                }
+                if (Math.random() < 0.85) {
+                    const l = distance || 1, side = enemyPack.strafeSign;
+                    const away = (dz / l * side) * off.x + (-dx / l * side) * off.z;     // which sidestep leads away from the line
+                    this.dodgeSide = Math.abs(away) < 0.05 ? (Math.random() < 0.5 ? 1 : -1) : (away >= 0 ? 1 : -1);
+                    this.dodgeTimer = 0.4 + Math.random() * 0.25;
+                }
             }
 
             // Drop to / get up from the prone pose and switch which hit volume is active
@@ -3900,6 +3947,7 @@
                 }
                 if (this.vehicle) { this.updateDriving(dt); return; }
                 this.boardCooldown -= dt;
+                this.dodgeCd = Math.max(0, (this.dodgeCd || 0) - dt);
 
                 // Move toward player, but only in the horizontal plane — the player
                 // spawns at y=0 while enemies spawn at y=1, so a raw 3D direction
@@ -3972,12 +4020,19 @@
                     }
                     strafing = this.strafing && moving && distance > 8 && !this.navTarget;
                 }
+                // Dodge: a quick sidestep (strafe clip, played backwards when going the other way)
+                let dodging = false;
+                if ((this.dodgeTimer || 0) > 0) {
+                    this.dodgeTimer -= dt;
+                    if (this.mixer && this.actions.strafe && !this.prone && this.actionLock <= 0) { dodging = true; moving = true; strafing = true; }
+                }
+                if (this.mixer && this.actions.strafe) this.actions.strafe.timeScale = dodging ? (this.dodgeSide || 1) : 1;
                 const _fvx = this.position.x, _fvz = this.position.z;
                 if (moving && strafing) {
                     // Model's local +x in world space, flipped to match the direction the clip travels
-                    const side = enemyPack.strafeSign;
-                    this.position.x += (direction.z * side * 0.55 + direction.x * 0.15) * this.speed;
-                    this.position.z += (-direction.x * side * 0.55 + direction.z * 0.15) * this.speed;
+                    const side = enemyPack.strafeSign * (dodging ? (this.dodgeSide || 1) : 1), fwd = dodging ? 0 : 0.15, k = dodging ? 1.5 : 1;
+                    this.position.x += (direction.z * side * 0.55 + direction.x * fwd) * this.speed * k;
+                    this.position.z += (-direction.x * side * 0.55 + direction.z * fwd) * this.speed * k;
                 } else if (moving) {
                     this.position.x += direction.x * this.speed;
                     this.position.z += direction.z * this.speed;
@@ -4065,7 +4120,7 @@
                 if (this.fireCooldown === undefined) this.fireCooldown = 1 + Math.random() * 1.5;
                 this.fireCooldown -= dt;
                 if (distance > 2 && distance < 45 && this.fireCooldown <= 0 && player.isAlive && (!this.mixer || (this.ammo > 0 && !this.reloading))) {
-                    this.fireCooldown = 1.2 + Math.random() * 0.8;
+                    this.fireCooldown = (1.2 + Math.random() * 0.8) * Math.min(2.2, Math.max(0.7, this.gunSlow || 1));
                     // Shots leave from the rifle muzzle, with a brief muzzle flash
                     const muzzlePos = new THREE.Vector3();
                     if (this.muzzle) {
@@ -4203,6 +4258,7 @@
                 // Flinch when hit so the enemy visibly reacts to being shot
                 this.hitFlinch = 0.25;
                 if (this.mixer && !this.isDying && !this.prone) this.playOnce('hit', 0.45);
+                if (this.health > 0 && this.underFire) { try { this.underFire(camera.position, this.position.clone().sub(camera.position).normalize()); } catch (e) {} }
             }
 
             // Kick off the "fall down and lie on the ground" death sequence
@@ -4446,7 +4502,7 @@
             if (drive) {   // shots leave from the car: just ahead of the eyes inside, or the roof line in chase view
                 if (drive.cockpit) muzzleWorldPos = camera.position.clone().addScaledVector(direction, 0.9).add(new THREE.Vector3(0, -0.18, 0));
                 else { const cf = vehFwd(drive.v, new THREE.Vector3()); muzzleWorldPos = drive.v.g.position.clone().add(new THREE.Vector3(cf.x * 0.4, 1.5, cf.z * 0.4)); }
-            } else muzzleWorldPos = weaponModel.localToWorld(new THREE.Vector3(0, 0.01, -0.8));
+            } else muzzleWorldPos = weaponModel.localToWorld((typeof WEAPONS !== 'undefined' ? WEAPONS.muzzle : new THREE.Vector3(0, 0.01, -0.8)).clone());
             particleSystem.createMuzzleFlash(muzzleWorldPos, direction);
 
             // Weapon recoil animation
@@ -4458,6 +4514,8 @@
             // Raycast from camera center
             const raycaster = new THREE.Raycaster();
             raycaster.set(camera.position, direction);
+            // Enemies notice incoming fire (near misses and hits) and defend: dodge or drop prone
+            for (const en of enemies) { if (en.underFire && !en.isDying && !en.vehicle) en.underFire(camera.position, direction); }
 
             const intersects = raycaster.intersectObjects(enemies.map(e => e.vehicle ? e.vehicle.proxy : e.mesh), true);
             // An enemy behind a wall or building can't be hit through it
@@ -5303,7 +5361,7 @@
             if (isFiring && player.isAlive && !isShootingCooldown && player.ammo > 0) {
                 shoot();
                 isShootingCooldown = true;
-                setTimeout(() => isShootingCooldown = false, 100);
+                setTimeout(() => isShootingCooldown = false, (typeof WEAPONS !== 'undefined' && WEAPONS.rate) || 100);
             }
             if (player.ammo <= 0 && holdFireActive) {
                 stopFireLoop();
@@ -5344,9 +5402,484 @@
             mouse.deltaY = 0;
         }
 
+        // ================= 9x39mm SP-6 ammo pickups (original GLB textures kept) =================
+        // The cartridge model sits next to this page (./9x39mm_sp-6_cartridge.glb). Its own materials and
+        // texture maps are used as exported; the same render is also drawn once into the ammo HUD as an icon.
+        const AMMO_PICKUP = { model: null, items: [], count: 6, lastFavela: null, notice: 0 };
+
+        function buildFallbackCartridge() {
+            const g = new THREE.Group();
+            const brass = new THREE.MeshLambertMaterial({ color: 0xc9a14a });
+            const tip = new THREE.MeshLambertMaterial({ color: 0x5a5a5a });
+            const body = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.6, 12), brass); body.position.y = 0.3;
+            const nose = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.3, 12), tip); nose.position.y = 0.75;
+            g.add(body, nose);
+            return g;
+        }
+
+        // Normalise: long axis -> vertical, centred on its base, ~0.45 m tall. Materials are NOT replaced.
+        function prepareCartridge(root) {
+            root.updateMatrixWorld(true);
+            let box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3());
+            const holder = new THREE.Group();
+            holder.add(root);
+            if (size.x >= size.y && size.x >= size.z) root.rotation.z = Math.PI / 2;
+            else if (size.z >= size.y && size.z >= size.x) root.rotation.x = -Math.PI / 2;
+            root.updateMatrixWorld(true);
+            box = new THREE.Box3().setFromObject(root); size = box.getSize(new THREE.Vector3());
+            const k = 0.45 / Math.max(size.y, 1e-6), c = box.getCenter(new THREE.Vector3());
+            root.position.set(-c.x, -c.y, -c.z);
+            holder.scale.setScalar(k);
+            const outer = new THREE.Group(); outer.add(holder);
+            root.traverse(o => {
+                if (!o.isMesh) return;
+                o.castShadow = false; o.receiveShadow = false;
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+                    // textures stay exactly as they are; only match the game's linear output so they are not too dark,
+                    // and tone the metal factor down (no environment map in this scene) so it does not render black
+                    if (m.map) { m.map.encoding = THREE.LinearEncoding; m.map.needsUpdate = true; }
+                    if (m.metalness !== undefined) m.metalness = Math.min(m.metalness, 0.45);
+                    m.side = THREE.DoubleSide;
+                    m.needsUpdate = true;
+                });
+            });
+            return outer;
+        }
+
+        function renderAmmoIcon(model) {
+            try {
+                const size = 128, r = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+                r.setSize(size, size); r.setClearColor(0x000000, 0);
+                const sc = new THREE.Scene();
+                sc.add(new THREE.AmbientLight(0xffffff, 0.9));
+                const dl = new THREE.DirectionalLight(0xffffff, 1.1); dl.position.set(1, 2, 2); sc.add(dl);
+                const m = model.clone(true); m.rotation.z = -0.5; m.rotation.y = 0.6; sc.add(m);
+                const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 10); cam.position.set(0, 0, 1.6); cam.lookAt(0, 0, 0);
+                r.render(sc, cam);
+                const img = document.getElementById('ammo-icon');
+                img.src = r.domElement.toDataURL('image/png'); img.style.display = 'inline-block';
+                r.dispose();
+            } catch (e) { console.warn('Ammo icon not drawn:', e); }
+        }
+
+        function ammoSpot() {
+            if (typeof FAVELA !== 'undefined' && FAVELA.active) {
+                for (let t = 0; t < 40; t++) {
+                    const a = Math.random() * Math.PI * 2, d = 6 + Math.random() * 35;
+                    const x = player.position.x + Math.cos(a) * d, z = player.position.z + Math.sin(a) * d;
+                    const g = favelaStreetSpot(x, z);
+                    if (g !== null && Math.abs(g - player.position.y) < 6) return new THREE.Vector3(x, g, z);
+                }
+                return null;
+            }
+            for (let t = 0; t < 20; t++) {
+                const a = Math.random() * Math.PI * 2, d = 8 + Math.random() * 45;
+                const v = new THREE.Vector3(
+                    Math.max(-140, Math.min(140, player.position.x + Math.cos(a) * d)), 0,
+                    Math.max(-140, Math.min(140, player.position.z + Math.sin(a) * d)));
+                try { pushOutOfScenery(v, 1.2); } catch (e) {}
+                return v;
+            }
+            return null;
+        }
+
+        function placeAmmoPickup(item) {
+            const v = ammoSpot();
+            if (!v) { item.group.visible = false; item.active = false; item.respawn = 3; return; }
+            item.base.copy(v); item.group.position.copy(v); item.group.visible = true; item.active = true;
+        }
+
+        function spawnAmmoPickups() {
+            AMMO_PICKUP.items.forEach(i => scene.remove(i.group));
+            AMMO_PICKUP.items.length = 0;
+            for (let n = 0; n < AMMO_PICKUP.count; n++) {
+                const group = new THREE.Group();
+                const body = AMMO_PICKUP.model.clone(true);
+                body.position.y = 0.85;
+                group.add(body);
+                const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.5, 32),
+                    new THREE.MeshBasicMaterial({ color: 0x33ff66, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+                ring.rotation.x = -Math.PI / 2; ring.position.y = 0.05;
+                group.add(ring);
+                scene.add(group);
+                const item = { group, body, base: new THREE.Vector3(), phase: Math.random() * 6.28, active: false, respawn: 0 };
+                placeAmmoPickup(item);
+                AMMO_PICKUP.items.push(item);
+            }
+            AMMO_PICKUP.lastFavela = (typeof FAVELA !== 'undefined') ? FAVELA.active : false;
+        }
+
+        function updateAmmoPickups() {
+            if (!AMMO_PICKUP.model) return;
+            const fav = (typeof FAVELA !== 'undefined') ? FAVELA.active : false;
+            if (fav !== AMMO_PICKUP.lastFavela) { spawnAmmoPickups(); return; }   // map changed: re-scatter
+            const t = performance.now() * 0.001;
+            for (const it of AMMO_PICKUP.items) {
+                if (!it.active) { it.respawn -= 1 / 60; if (it.respawn <= 0) placeAmmoPickup(it); continue; }
+                it.body.rotation.y = t * 1.6 + it.phase;
+                it.body.position.y = 0.85 + Math.sin(t * 2 + it.phase) * 0.08;
+                if (!player.isAlive || drive) continue;
+                const dx = player.position.x - it.base.x, dz = player.position.z - it.base.z;
+                if (dx * dx + dz * dz < 1.6 * 1.6 && Math.abs(player.position.y - it.base.y) < 2.5) {
+                    it.active = false; it.group.visible = false; it.respawn = 20;
+                    if (player.ammo < player.maxAmmo) {
+                        player.ammo = player.maxAmmo; updateAmmo();
+                        try { initAudio(); playReloadSound(); } catch (e) {}
+                    }
+                    const box = document.getElementById('ammo');
+                    box.classList.add('flash'); setTimeout(() => box.classList.remove('flash'), 350);
+                }
+            }
+        }
+
+        fetchGlb('9x39mm_sp-6_cartridge.glb')
+            .then(buf => new Promise((res, rej) => new THREE.GLTFLoader().parse(buf, '', res, rej)))
+            .then(gltf => { AMMO_PICKUP.model = prepareCartridge(gltf.scene); })
+            .catch(err => {
+                console.warn('9x39mm_sp-6_cartridge.glb not found next to the page, using a plain placeholder:', err);
+                AMMO_PICKUP.model = prepareCartridge(buildFallbackCartridge());
+            })
+            .then(() => { renderAmmoIcon(AMMO_PICKUP.model); spawnAmmoPickups(); });
+
+        // ================= Beretta M9 (FBX + PBR textures, all five texture maps applied) =================
+        // Files sit next to this page: beretta_m9.fbx and textures/BerettaM9_*.  Keys: 1 = M16, 2 = Beretta M9.
+        const WEAPONS = { current: 'm16', rate: 100, lewis: null, m9: null, muzzle: new THREE.Vector3(0, 0.01, -0.8), armOffset: new THREE.Vector3() };
+        const rifleKids = weaponModel.children.slice();
+        const rifleParts = rifleKids.slice(0, -2), rifleArmFront = rifleKids[rifleKids.length - 2], rifleArmRear = rifleKids[rifleKids.length - 1];
+        const M9_SIZE = 0.217;                                   // real pistol length in metres
+        const M9_GRIP = new THREE.Vector3(0.02, -0.12, 0.10);    // where the shooting hand holds it (weapon space)
+
+        const GUN_INFO = {
+            m16:   { name: 'M16 Assault Rifle', rate: 100 },
+            m9:    { name: 'Beretta M9',        rate: 240 },
+            lewis: { name: 'Lewis Gun',         rate: 110 },
+            mk18:  { name: 'Mk18 Carbine',      rate: 90 },
+            tsr:   { name: 'Sci-Fi Sniper',     rate: 650 },
+            wwr:   { name: 'Wild West Sniper',  rate: 900 }
+        };
+        const GUN_KEYS = { '1': 'm16', '2': 'm9', '3': 'lewis', '4': 'mk18', '5': 'tsr', '6': 'wwr' };
+        ['lewis', 'mk18', 'tsr', 'wwr'].forEach(k => { WEAPONS[k] = null; WEAPONS[k + 'FrontArm'] = new THREE.Vector3(); WEAPONS[k + 'Muzzle'] = new THREE.Vector3(0, 0.02, -0.8); });
+        function setWeapon(id) {
+            if (!GUN_INFO[id] || (id !== 'm16' && !WEAPONS[id])) return;
+            WEAPONS.current = id;
+            const rifle = id === 'm16', zero = new THREE.Vector3();
+            rifleParts.forEach(o => o.visible = rifle);
+            rifleArmFront.visible = id !== 'm9';
+            rifleArmFront.position.copy(WEAPONS[id + 'FrontArm'] || zero);
+            rifleArmRear.position.copy(id === 'm9' ? WEAPONS.armOffset : zero);
+            ['m9', 'lewis', 'mk18', 'tsr', 'wwr'].forEach(k => { if (WEAPONS[k]) WEAPONS[k].visible = k === id; });
+            if (rifle) WEAPONS.muzzle.set(0, 0.01, -0.8); else WEAPONS.muzzle.copy(WEAPONS[id + 'Muzzle']);
+            WEAPONS.rate = GUN_INFO[id].rate;
+            const label = document.getElementById('weapon-info');
+            if (label) label.textContent = GUN_INFO[id].name + '  [keys 1-6]';
+        }
+
+        // Metal needs something to reflect: a small gradient "studio" environment shared by the textured guns
+        function getWeaponEnv() {
+            if (WEAPONS.env) return WEAPONS.env;
+                const env = new THREE.Scene();
+                const n = 48, pos = [], col = [];
+                const sky = new THREE.SphereGeometry(40, 24, 16);
+                const colors = new Float32Array(sky.attributes.position.count * 3);
+                for (let i = 0; i < sky.attributes.position.count; i++) {
+                    const h = (sky.attributes.position.getY(i) / 40) * 0.5 + 0.5;
+                    const c = new THREE.Color().setRGB(0.18 + 0.9 * h, 0.2 + 0.95 * h, 0.22 + 1.0 * h);
+                    colors.set([c.r, c.g, c.b], i * 3);
+                }
+                sky.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+                env.add(new THREE.Mesh(sky, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+                const soft = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5, 5), side: THREE.DoubleSide });
+                const p1 = new THREE.Mesh(new THREE.PlaneGeometry(18, 10), soft); p1.position.set(-14, 14, 10); p1.lookAt(0, 0, 0); env.add(p1);
+                const p2 = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), soft); p2.position.set(16, 6, -8); p2.lookAt(0, 0, 0); env.add(p2);
+                const pm = new THREE.PMREMGenerator(renderer);
+                WEAPONS.env = pm.fromScene(env).texture;
+                pm.dispose();
+            return WEAPONS.env;
+        }
+        function safeEnv() { try { return getWeaponEnv(); } catch (e) { console.warn('weapon environment map skipped:', e); return null; } }
+
+        function makeM9Material() {
+            const tl = new THREE.TextureLoader(), base = ASSET_BASE + 'textures/';
+            const load = (f, linearColor) => {
+                const t = tl.load(base + f);
+                t.anisotropy = 4; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+                if (linearColor) t.encoding = THREE.LinearEncoding;   // same colour handling as the other textured models here
+                return t;
+            };
+            const m = new THREE.MeshStandardMaterial({
+                map: load('BerettaM9_albedo.jpeg', true),
+                normalMap: load('BerettaM9_normal.png'),
+                roughnessMap: load('BerettaM9_roughness.jpeg'),
+                metalnessMap: load('BerettaM9_metallic.jpeg'),
+                aoMap: load('BerettaM9_AO.jpeg'),
+                roughness: 1, metalness: 1, aoMapIntensity: 1, envMapIntensity: 0.9
+            });
+            try { m.envMap = getWeaponEnv(); } catch (e) { console.warn('M9 environment map skipped:', e); m.metalness = 0.6; }
+            return m;
+        }
+
+        function prepareBeretta(fbx) {
+            const mat = makeM9Material();
+            const drop = [];
+            fbx.traverse(o => {
+                if (!o.isMesh) return;
+                if (/^Gun001/.test(o.name)) { drop.push(o); return; }      // loose duplicate magazine lying beside the gun
+                if (o.geometry.attributes.uv && !o.geometry.attributes.uv2) o.geometry.setAttribute('uv2', o.geometry.attributes.uv);
+                o.material = mat; o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+            });
+            drop.forEach(o => o.parent && o.parent.remove(o));
+
+            const wrapper = new THREE.Group(); wrapper.add(fbx);
+            wrapper.rotation.y = -Math.PI / 2;                              // model muzzle points -X -> game forward -Z
+            const holder = new THREE.Group(); holder.add(wrapper);
+            const meshes = []; fbx.traverse(o => { if (o.isMesh) meshes.push(o); });
+
+            const vertsOf = () => {
+                holder.updateMatrixWorld(true);
+                const out = [], v = new THREE.Vector3();
+                meshes.forEach(me => {
+                    const a = me.geometry.attributes.position;
+                    for (let i = 0; i < a.count; i++) out.push(v.fromBufferAttribute(a, i).applyMatrix4(me.matrixWorld).clone());
+                });
+                return out;
+            };
+            // scale: longest horizontal extent -> real pistol length
+            let pts = vertsOf(), box = new THREE.Box3().setFromPoints(pts), sz = box.getSize(new THREE.Vector3());
+            wrapper.scale.setScalar(M9_SIZE / Math.max(sz.x, sz.z, 1e-6));
+            pts = vertsOf(); box = new THREE.Box3().setFromPoints(pts); sz = box.getSize(new THREE.Vector3());
+            // sanity check: the grip (low part) must sit toward the camera (+Z); flip if not
+            const band = (p) => p.y < box.min.y + 0.4 * sz.y;
+            const lowZ = pts.filter(band).reduce((a, p) => a + p.z, 0) / Math.max(1, pts.filter(band).length);
+            if (lowZ < (box.min.z + box.max.z) / 2) { wrapper.rotation.y += Math.PI; pts = vertsOf(); box = new THREE.Box3().setFromPoints(pts); sz = box.getSize(new THREE.Vector3()); }
+            // centre of the grip -> the hand
+            const gb = pts.filter(p => p.y > box.min.y + 0.25 * sz.y && p.y < box.min.y + 0.6 * sz.y);
+            const gc = gb.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / Math.max(1, gb.length));
+            holder.position.copy(M9_GRIP).sub(gc);
+            WEAPONS.m9Muzzle = new THREE.Vector3(0, box.max.y - 0.02, box.min.z).add(holder.position).add(new THREE.Vector3(0, 0, -0.02));
+            WEAPONS.armOffset.set(0, 0.04, -0.02);
+            holder.visible = false;
+            weaponModel.add(holder);
+            WEAPONS.m9 = holder;
+        }
+
+        fetchGlb('beretta_m9.fbx')
+            .then(buf => prepareBeretta(new THREE.FBXLoader().parse(buf, ASSET_BASE + 'textures/')))
+            .then(() => setWeapon(WEAPONS.current))
+            .catch(err => console.warn('Beretta M9 not loaded (beretta_m9.fbx + textures/ next to the page?):', err))
+            .then(() => loadLewis())
+            .then(() => loadMk18())
+            .then(() => loadSnipers())
+            .then(() => rearmEnemies());
+        window.addEventListener('keydown', (e) => {
+            if (e.repeat || drive) return;
+            if (GUN_KEYS[e.key]) setWeapon(GUN_KEYS[e.key]);
+        });
+        document.getElementById('weapon-info').style.pointerEvents = 'auto';
+        document.getElementById('weapon-info').addEventListener('click', () => {
+            const order = ['m16', 'm9', 'lewis', 'mk18', 'tsr', 'wwr'].filter(k => k === 'm16' || WEAPONS[k]);
+            setWeapon(order[(order.indexOf(WEAPONS.current) + 1) % order.length]);
+        });
+
+        // ================= Lewis Dieselgun (GLB, its own embedded textures kept) =================
+        // File sits next to this page: lewis_dieselgun.glb.  Key 3 = Lewis gun.
+        const LEWIS_SIZE = 0.9;   // metres, muzzle to butt
+        function prepareLewis(gltf) {
+            const root = gltf.scene;
+            root.traverse(o => {
+                if (!o.isMesh) return;
+                o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+                    // textures stay exactly as exported; same linear colour handling as the other textured models
+                    if (m.map) { m.map.encoding = THREE.LinearEncoding; m.map.needsUpdate = true; }
+                    if (safeEnv()) { m.envMap = WEAPONS.env; m.envMapIntensity = 0.9; }
+                    else if (m.metalness !== undefined) m.metalness = Math.min(m.metalness, 0.45);
+                    m.side = THREE.DoubleSide; m.needsUpdate = true;
+                });
+            });
+            const holder = new THREE.Group(); holder.add(root);
+            const meshes = []; root.traverse(o => { if (o.isMesh) meshes.push(o); });
+            const vertsOf = () => {
+                holder.updateMatrixWorld(true);
+                const out = [], v = new THREE.Vector3();
+                meshes.forEach(me => {
+                    const a = me.geometry.attributes.position;
+                    for (let i = 0; i < a.count; i++) out.push(v.fromBufferAttribute(a, i).applyMatrix4(me.matrixWorld).clone());
+                });
+                return out;
+            };
+            // the model already faces -Z (muzzle) with the pan magazine on top; just centre and size it
+            let pts = vertsOf(), box = new THREE.Box3().setFromPoints(pts), sz = box.getSize(new THREE.Vector3());
+            const s = LEWIS_SIZE / Math.max(sz.x, sz.z, 1e-6);
+            root.scale.setScalar(s);
+            pts = vertsOf(); box = new THREE.Box3().setFromPoints(pts); sz = box.getSize(new THREE.Vector3());
+            const midZ = (box.min.z + box.max.z) / 2, mean = (a) => a.reduce((t, p) => t.add(p), new THREE.Vector3()).multiplyScalar(1 / Math.max(1, a.length));
+            // rear hand: the pistol grip (low part, behind the middle)
+            const gc = mean(pts.filter(p => p.y < box.min.y + 0.3 * sz.y && p.z > midZ));
+            // front hand: underside of the barrel shroud ahead of the magazine
+            const slice = pts.filter(p => p.z > box.min.z + 0.3 * sz.z && p.z < box.min.z + 0.45 * sz.z).sort((a, b) => a.y - b.y);
+            const fc = mean(slice.slice(0, Math.max(1, Math.floor(slice.length * 0.1))));
+            const rearHand = new THREE.Vector3(0.02, -0.16, 0.12);       // where the rifle's rear hand already is
+            holder.position.copy(rearHand).sub(gc);
+            const front = fc.clone().add(holder.position).add(new THREE.Vector3(0, 0.03, 0));
+            WEAPONS.lewisFrontArm.copy(front).sub(new THREE.Vector3(0.03, -0.03, -0.36));
+            const tip = pts.filter(p => p.z < box.min.z + 0.08 * sz.z);
+            const tm = mean(tip);
+            WEAPONS.lewisMuzzle.set(tm.x + holder.position.x, tm.y + holder.position.y, box.min.z + holder.position.z - 0.02);
+            holder.visible = false;
+            weaponModel.add(holder);
+            WEAPONS.lewis = holder;
+        }
+        function loadLewis() {
+            return fetchGlb('lewis_dieselgun.glb')
+                .then(buf => new Promise((res, rej) => new THREE.GLTFLoader().parse(buf, '', res, rej)))
+                .then(prepareLewis)
+                .then(() => setWeapon(WEAPONS.current))
+                .catch(err => console.warn('Lewis gun not loaded (lewis_dieselgun.glb next to the page?):', err));
+        }
+
+        // ================= Low Poly Mk18 (GLB, its own embedded textures kept) =================
+        // File sits next to this page: low_poly_mk18.glb.  Key 4 = Mk18.
+        function prepareMk18(gltf) {
+            const root = gltf.scene, drop = [];
+            root.traverse(o => { if (/bullets/i.test(o.name)) drop.push(o); });      // loose rounds that ship with the file
+            drop.forEach(o => o.parent && o.parent.remove(o));
+            root.traverse(o => {
+                if (!o.isMesh) return;
+                o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+                    // all texture maps stay as exported; only the game's linear colour handling is matched
+                    if (m.map) { m.map.encoding = THREE.LinearEncoding; m.map.needsUpdate = true; }
+                    if (m.emissiveMap) { m.emissiveMap.encoding = THREE.LinearEncoding; m.emissiveMap.needsUpdate = true; }
+                    if (safeEnv()) { m.envMap = WEAPONS.env; m.envMapIntensity = 0.9; }
+                    else if (m.metalness !== undefined) m.metalness = Math.min(m.metalness, 0.45);
+                    m.side = THREE.DoubleSide; m.needsUpdate = true;
+                });
+            });
+            // the file's muzzle points +Z (up is +Y): turn it round so it fires down -Z like the other guns
+            const turn = new THREE.Group(); turn.rotation.y = Math.PI; turn.add(root);
+            const holder = new THREE.Group(); holder.add(turn);
+            // measured on the model (metres): pistol grip, under the handguard, muzzle tip; mirrored by the turn
+            const grip = new THREE.Vector3(0, -0.02, 0.02), hand = new THREE.Vector3(0, 0.065, -0.28), tip = new THREE.Vector3(0, 0.12, -0.488);
+            holder.position.set(0.02, -0.16, 0.12).sub(grip);                      // grip sits in the rear hand
+            WEAPONS.mk18FrontArm.copy(hand).add(holder.position).sub(new THREE.Vector3(0.03, -0.03, -0.36));
+            WEAPONS.mk18Muzzle.copy(tip).add(holder.position).add(new THREE.Vector3(0, 0, -0.02));
+            holder.visible = false;
+            weaponModel.add(holder);
+            WEAPONS.mk18 = holder;
+        }
+        function loadMk18() {
+            return fetchGlb('low_poly_mk18.glb')
+                .then(buf => new Promise((res, rej) => new THREE.GLTFLoader().parse(buf, '', res, rej)))
+                .then(prepareMk18)
+                .then(() => setWeapon(WEAPONS.current))
+                .catch(err => console.warn('Mk18 not loaded (low_poly_mk18.glb next to the page?):', err));
+        }
+
+        // ================= Sniper rifles: Sci-Fi TSR and Wild West (FBX + PBR texture sets) =================
+        // Files next to this page: sniper_tsr.fbx, wild_west_sniper.fbx and textures/.  Keys: 5 = Sci-Fi, 6 = Wild West.
+        // Neither FBX links its textures, so each material gets its own set (albedo / normal / roughness / metallic / AO).
+        function sniperTextures(spec) {
+            const tl = new THREE.TextureLoader(), base = ASSET_BASE + 'textures/';
+            const load = (f, color) => {
+                const t = tl.load(base + f); t.anisotropy = 4; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+                if (color) t.encoding = THREE.LinearEncoding;       // same colour handling as the other textured models
+                return t;
+            };
+            const m = new THREE.MeshStandardMaterial({
+                map: load(spec.albedo, true), normalMap: load(spec.normal),
+                roughnessMap: load(spec.roughness), metalnessMap: load(spec.metallic),
+                roughness: 1, metalness: 1, envMapIntensity: 0.9
+            });
+            if (spec.ao) { m.aoMap = load(spec.ao); m.aoMapIntensity = 1; }
+            const env = safeEnv(); if (env) m.envMap = env; else m.metalness = 0.6;
+            return m;
+        }
+
+        // cfg: file model coordinates (the muzzle points -X, up is +Y); the model is turned to fire down -Z
+        function prepareSniper(fbx, cfg, id) {
+            const mats = {};
+            const pick = (name) => { const k = cfg.materialFor(name); return mats[k] || (mats[k] = sniperTextures(cfg.sets[k])); };
+            const drop = [];
+            fbx.traverse(o => { if (o.isMesh && cfg.drop && cfg.drop.test(o.name)) drop.push(o); });
+            drop.forEach(o => o.parent && o.parent.remove(o));
+            fbx.traverse(o => {
+                if (!o.isMesh) return;
+                o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+                if (o.geometry.attributes.uv && !o.geometry.attributes.uv2) o.geometry.setAttribute('uv2', o.geometry.attributes.uv);
+                o.material = Array.isArray(o.material) ? o.material.map(m => pick(m.name)) : pick(o.material.name);
+            });
+            const s = cfg.size / cfg.length;
+            fbx.scale.setScalar(s);
+            const turn = new THREE.Group(); turn.rotation.y = -Math.PI / 2; turn.add(fbx);   // model -X -> game -Z
+            const holder = new THREE.Group(); holder.add(turn);
+            const rot = (p) => new THREE.Vector3(-p[2], p[1], p[0]).multiplyScalar(s);
+            holder.position.set(0.02, -0.16, 0.12).sub(rot(cfg.grip));                       // wrist/grip in the rear hand
+            WEAPONS[id + 'FrontArm'].copy(rot(cfg.hand)).add(holder.position).sub(new THREE.Vector3(0.03, -0.03, -0.36));
+            WEAPONS[id + 'Muzzle'].copy(rot(cfg.tip)).add(holder.position).add(new THREE.Vector3(0, 0, -0.02));
+            holder.visible = false;
+            weaponModel.add(holder);
+            WEAPONS[id] = holder;
+        }
+
+        const SNIPERS = [
+            { id: 'tsr', file: 'sniper_tsr.fbx', cfg: {
+                size: 1.05, length: 970, grip: [265, -50, -104], hand: [-86, -60, -104], tip: [-488, 45, -104],
+                materialFor: () => 'gun',
+                sets: { gun: { albedo: 'sniperRifle_albedo2.jpg', normal: 'sniperRifle_normal2.jpg', roughness: 'sniperRifle_roughness2.jpg', metallic: 'sniperRifle_metallic2.jpg' } } } },
+            { id: 'wwr', file: 'wild_west_sniper.fbx', cfg: {
+                size: 1.05, length: 913, grip: [190, 82, 0], hand: [-80, 96, 0], tip: [-467, 112, 0],
+                drop: /^bullets_low\.007$/,                                               // a single loose round beside the rifle
+                materialFor: (n) => /bullet/i.test(n) ? 'bullet' : 'gun',
+                sets: {
+                    gun: { albedo: 'MaterijalTest_albedo2.jpg', normal: 'MaterijalTest_normal2.jpg', roughness: 'MaterijalTest_roughness2.jpg', metallic: 'MaterijalTest_metallic2.jpg', ao: 'MaterijalTest_AO2.jpg' },
+                    bullet: { albedo: 'Bullet_albedo.jpg', normal: 'Bullet_normal.jpg', roughness: 'Bullet_roughness.jpg', metallic: 'Bullet_metallic.jpg' } } } }
+        ];
+        function loadSnipers() {
+            return SNIPERS.reduce((chain, g) => chain.then(() =>
+                fetchGlb(g.file)
+                    .then(buf => prepareSniper(new THREE.FBXLoader().parse(buf, ASSET_BASE + 'textures/'), g.cfg, g.id))
+                    .then(() => setWeapon(WEAPONS.current))
+                    .catch(err => console.warn(g.file + ' not loaded (next to the page, with textures/?):', err))
+            ), Promise.resolve());
+        }
+
+        // ================= Enemies carrying the textured weapons =================
+        // Enemy rifle frame: muzzle along +Z, pistol grip at (0, -0.1, -0.03). The viewmodel frame is muzzle -Z with the
+        // shooting hand at (0.02, -0.16, 0.12) (the Beretta uses (0.02, -0.12, 0.10)), so turn it round and move that hand point.
+        function availableEnemyGuns() {
+            const out = ['m16'];
+            try { ['m9', 'lewis', 'mk18', 'tsr', 'wwr'].forEach(k => { if (WEAPONS[k]) out.push(k); }); } catch (e) {}
+            return out;
+        }
+        function pickEnemyGun() { const a = availableEnemyGuns(); return a[Math.floor(Math.random() * a.length)]; }
+        function createEnemyGun(id) {
+            if (id === 'm16') return null;
+            let src; try { src = WEAPONS[id]; } catch (e) { return null; }
+            if (!src) return null;
+            const hand = id === 'm9' ? new THREE.Vector3(0.02, -0.12, 0.10) : new THREE.Vector3(0.02, -0.16, 0.12);
+            const gun = new THREE.Group();
+            const frame = new THREE.Group();
+            frame.rotation.y = Math.PI;
+            frame.position.set(0, -0.1, -0.03).sub(new THREE.Vector3(-hand.x, hand.y, -hand.z));
+            const body = src.clone(true); body.visible = true;
+            frame.add(body);
+            gun.add(frame);
+            const muzzle = new THREE.Object3D();
+            muzzle.position.copy(WEAPONS[id + 'Muzzle']);
+            frame.add(muzzle);
+            const flash = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffcc55, transparent: true, opacity: 0.9 }));
+            flash.visible = false; flash.raycast = function () {};
+            muzzle.add(flash);
+            return { gun: gun, muzzle: muzzle, flash: flash };
+        }
+        // enemies that spawned before the models finished loading get a (random) gun afterwards
+        function rearmEnemies() {
+            try { enemies.forEach(e => { if (e && e.handBone && e.equip && Math.random() < 0.75) e.equip(pickEnemyGun()); }); } catch (err) { console.warn('re-arm skipped:', err); }
+        }
+
         function animate() {
             requestAnimationFrame(animate);
-            if (!paused) update();
+            if (!paused) { update(); updateAmmoPickups(); }
             renderMirror();
             renderer.render(scene, camera);
         }
