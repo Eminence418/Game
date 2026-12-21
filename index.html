@@ -2795,10 +2795,20 @@
                         }
                     }
                 };
+                // if the new car can't load, say why on screen and use the old one
+                const fallback = (err) => {
+                    console.warn('Vehicle failed to load', key, err);
+                    if (key !== 'car') return;
+                    const note = document.createElement('div');
+                    note.textContent = 'car_concept.glb did not load: ' + (err && err.message || err);
+                    note.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:9999;background:#800;color:#fff;padding:8px;font:14px sans-serif';
+                    document.body.appendChild(note); setTimeout(() => note.remove(), 12000);
+                    extraParse('seat_ateca.glb').then(g => done(g.scene)).catch(e => console.warn('Old car failed too', e));
+                };
                 fetchGlb(VEHICLE_FILES[key]).then(buf => {
                     if (key === 'cadillac') done(new THREE.FBXLoader(carTextureManager()).parse(buf, 'textures/'));
-                    else loader.parse(buf, '', gltf => done(gltf.scene), err => console.warn('Vehicle failed to load', key, err));
-                }).catch(err => console.warn('Vehicle download failed', key, err));
+                    else loader.parse(buf, '', gltf => done(gltf.scene), err => fallback(err));
+                }).catch(err => fallback(err));
             });
         }
 
@@ -5476,6 +5486,44 @@
                 })
                 .catch(err => console.warn('Car clips not loaded, entering stays instant:', err));
         }
+        // The Cadillac has no door part: move the triangles inside the driver's-door box onto a hinge (car-local metres)
+        function cutDoor(root) {
+            const pivot = new THREE.Group(); pivot.name = 'BodyDoorLColor1'; pivot.position.set(0.9, 0, 0.8); pivot.userData.axis = 'y';
+            root.updateMatrixWorld(true); pivot.updateMatrix();
+            const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), pinv = new THREE.Matrix4().copy(pivot.matrix).invert(), meshes = [];
+            root.traverse(o => { if (o.isMesh && !o.isSkinnedMesh && !/wheel|tire|tyre|rim|brake/i.test(o.name + ' ' + (o.parent ? o.parent.name : ''))) meshes.push(o); });
+            const p = new THREE.Vector3();
+            meshes.forEach(o => {
+                const g = o.geometry, pos = g.attributes.position, m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+                const idx = g.index ? g.index.array : null, n = idx ? idx.length : pos.count;
+                const groups = g.groups.length ? g.groups : [{ start: 0, count: n, materialIndex: 0 }];
+                const keep = [], cut = [], kg = [], cg = [];
+                groups.forEach(gr => {
+                    const k0 = keep.length, c0 = cut.length;
+                    for (let i = gr.start; i + 2 < Math.min(n, gr.start + gr.count); i += 3) {
+                        const t = [0, 1, 2].map(j => idx ? idx[i + j] : i + j);
+                        let x = 0, y = 0, z = 0;
+                        t.forEach(q => { p.fromBufferAttribute(pos, q).applyMatrix4(m); x += p.x / 3; y += p.y / 3; z += p.z / 3; });
+                        (x > 0.62 && y > 0.3 && y < 1.4 && z > -0.35 && z < 0.8 ? cut : keep).push(...t);
+                    }
+                    kg.push([k0, keep.length - k0, gr.materialIndex]); cg.push([c0, cut.length - c0, gr.materialIndex]);
+                });
+                if (!cut.length) return;
+                const part = (list, gs) => {
+                    const q = new THREE.BufferGeometry();
+                    for (const a in g.attributes) q.setAttribute(a, g.attributes[a]);
+                    q.setIndex(list);
+                    if (g.groups.length) gs.forEach(a => q.addGroup(a[0], a[1], a[2]));
+                    return q;
+                };
+                const door = new THREE.Mesh(part(cut, cg), o.material);
+                new THREE.Matrix4().multiplyMatrices(pinv, m).decompose(door.position, door.quaternion, door.scale);
+                o.geometry = part(keep, kg);
+                pivot.add(door);
+            });
+            root.add(pivot);
+            return pivot;
+        }
         function rideSeat(v) {
             v.g.updateMatrixWorld(true);
             const f = vehFwd(v, new THREE.Vector3()).clone().setY(0).normalize(), left = new THREE.Vector3(f.z, 0, -f.x);
@@ -5483,8 +5531,9 @@
             const side = left.multiplyScalar(seat.clone().sub(v.g.position).dot(left) < 0 ? -1 : 1);
             const off = seat.clone().sub(v.g.position).dot(side);
             const door = seat.clone().addScaledVector(side, v.hw - off + 0.45);
-            const panel = v.root.getObjectByName('BodyDoorLColor1');   // car with a real driver's door
-            if (panel) {
+            let panel = v.root.getObjectByName('BodyDoorLColor1');   // car with a real driver's door
+            if (!panel && v.key === 'cadillac') panel = cutDoor(v.root);
+            if (panel && v.key !== 'cadillac') {
                 seat.copy(v.root.localToWorld(new THREE.Vector3(0.42, 0, -0.27)));
                 door.copy(seat).addScaledVector(side, v.hw - 0.42 + 0.45);
             }
@@ -5546,13 +5595,13 @@
             r.root.updateMatrixWorld(true);
             if (r.panel && s.door) {   // hinge is at the front edge; negative swings the left door outwards
                 const k = s.clip === 'stand' ? Math.max(0, (u - 0.6) / 0.4) : u;
-                r.panel.rotation.z = -1.15 * (s.door[0] + (s.door[1] - s.door[0]) * k);
+                r.panel.rotation[r.panel.userData.axis || 'z'] = -1.15 * (s.door[0] + (s.door[1] - s.door[0]) * k);
             }
             if (u >= 1) { r.i++; r.t = 0; }
         }
         function rideEnd(r, finished) {
             const i = RIDE.list.indexOf(r); if (i < 0) return;
-            RIDE.list.splice(i, 1); scene.remove(r.root); if (r.panel) r.panel.rotation.z = 0; r.v.reserved = false;
+            RIDE.list.splice(i, 1); scene.remove(r.root); if (r.panel) r.panel.rotation[r.panel.userData.axis || 'z'] = 0; r.v.reserved = false;
             if (r.done) r.done(finished);
         }
         // cars are solid to enemies on foot and your moving car kills them
