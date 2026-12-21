@@ -2634,7 +2634,7 @@
         }
         // Vehicle files sit next to this page (or under ASSET_BASE). The Ural truck is optional:
         // if ural_4320.glb is missing, the simple box truck stays in the arena instead.
-        const VEHICLE_FILES = { tank: 'leopard_tank.glb', car: 'seat_ateca.glb', truck: 'ural_4320.glb', cadillac: 'cadillac_cts_v.fbx' };
+        const VEHICLE_FILES = { tank: 'leopard_tank.glb', car: 'car_concept.glb', truck: 'ural_4320.glb', cadillac: 'cadillac_cts_v.fbx' };
         // ---- Cadillac CTS-V (FBX): keeps every original texture (./textures/*.png) ----
         const CAR_PLACEHOLDER_TEX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUkFFgYGBgYmBgYGBgAAAEEgBYxRwKBwAAAABJRU5ErkJggg==';
         function carTextureManager() {
@@ -2955,6 +2955,655 @@
             });
         }
 
+
+        // ---- Idle life for the two bedroom characters: plays an embedded animation if the model has one,
+        // otherwise breathes, shifts weight and slowly looks around by gently rotating head / neck / spine bones. ----
+        const EXTRA_ANIMS = [];
+        function extraAnimate(gltf, g, idx) {
+            const clips = (gltf.animations || []).filter(c => c && c.tracks && c.tracks.length);
+            if (clips.length) {
+                const pick = clips.find(c => /idle|stand|breath/i.test(c.name || '')) || clips[0];
+                const mixer = new THREE.AnimationMixer(gltf.scene);
+                mixer.clipAction(pick).play();
+                EXTRA_ANIMS.push({ mixer });
+                gltf._clip = true;
+                return;
+            }
+            const bones = {};
+            gltf.scene.traverse(o => {
+                if (!o.isBone) return;
+                const n = (o.name || '').toLowerCase().replace(/[^a-z]/g, '');
+                if (/head/.test(n) && !/top|end|nub|twist/.test(n) && !bones.head) bones.head = o;
+                else if (/neck/.test(n) && !/end/.test(n) && !bones.neck) bones.neck = o;
+                else if (/(spine|chest)/.test(n) && !/end/.test(n)) bones.spine = o;   // last one found = highest spine bone
+                else if (/(upperarm|uparm|arm)(l|left)?$/.test(n) && /(l|left)$/.test(n) && !bones.armL) bones.armL = o;
+                else if (/(upperarm|uparm|arm)(r|right)?$/.test(n) && /(r|right)$/.test(n) && !bones.armR) bones.armR = o;
+            });
+            const list = [];
+            [['spine', 'x', 0.018, 0.9, 0], ['neck', 'y', 0.12, 0.35, 1.3], ['head', 'y', 0.30, 0.25, 2.1],
+             ['head', 'x', 0.05, 0.4, 0.7], ['spine', 'z', 0.012, 0.3, 0.5]].forEach(([k, axis, amp, spd, ph]) => {
+                if (bones[k]) list.push({ bone: bones[k], rest: bones[k].quaternion.clone(), axis, amp, spd, ph: ph + idx * 1.7 });
+            });
+            EXTRA_ANIMS.push({ g, list, base: g.scale.clone(), idx });
+        }
+        const _eq = new THREE.Quaternion(), _ep = new THREE.Quaternion(), _eg = new THREE.Quaternion(), _er = new THREE.Quaternion(), _ea = new THREE.Euler();
+        let _extraT = 0;
+        function extraTick(dt) {
+            _extraT += dt;
+            EXTRA_ANIMS.forEach(a => {
+                if (a.dead) return;
+                if (a.tidy) { try { a.tidy(dt); } catch (err) { console.warn('Tidy tick failed, disabled for this character', err); a.dead = true; } return; }
+                if (a.mixer) { a.mixer.update(dt); return; }
+                if (!a.list.length) {   // no bones found: tiny breathing + sway of the whole figure
+                    a.g.scale.y = a.base.y * (1 + Math.sin(_extraT * 1.6 + a.idx) * 0.004);
+                    a.g.rotation.z = Math.sin(_extraT * 0.5 + a.idx) * 0.01;
+                    return;
+                }
+                a.g.updateMatrixWorld(true);
+                a.g.getWorldQuaternion(_eg);
+                const acc = new Map();
+                a.list.forEach(it => {
+                    const v = Math.sin(_extraT * it.spd * 2 + it.ph) * it.amp;
+                    const e = acc.get(it.bone) || { x: 0, y: 0, z: 0 };
+                    e[it.axis] += v; acc.set(it.bone, e);
+                });
+                // apply parent-first so child bones see updated parents
+                const order = Array.from(acc.keys());
+                order.forEach(b => {
+                    const it = a.list.find(x => x.bone === b);
+                    const e = acc.get(b);
+                    _ea.set(e.x, e.y, e.z, 'XYZ'); _er.setFromEuler(_ea);          // rotation in the character's own frame
+                    b.parent.getWorldQuaternion(_ep);
+                    _eq.copy(_ep).invert().multiply(_eg).multiply(_er).multiply(_eg.clone().invert()).multiply(_ep).multiply(it.rest);
+                    b.quaternion.copy(_eq);
+                    b.updateMatrixWorld(true);
+                });
+            });
+        }
+
+
+        // ---- Tidying: the characters walk around the bedroom (A* around furniture) and straighten small objects with both hands ----
+        function extraTidyContext(roomScene) {
+            roomScene.updateMatrixWorld(true);
+            const all = new THREE.Box3().setFromObject(roomScene), size = all.getSize(new THREE.Vector3());
+            const obst = [], decor = [];
+            roomScene.traverse(o => {
+                if (!o.isMesh || /^Floor/i.test(o.name || '')) return;
+                const b = new THREE.Box3().setFromObject(o), s = b.getSize(new THREE.Vector3());
+                if (b.isEmpty() || b.min.y > 1.8 || (s.x > size.x * 0.8 && s.z > size.z * 0.8)) return;
+                const m = Math.max(s.x, s.y, s.z);
+                if (m >= 0.7) obst.push(b);
+                else if (m >= 0.08 && m <= 0.45 && !/handle|knob|door|drawer|wall|window|frame|leg|switch|socket/i.test(o.name || ''))
+                    decor.push({ o, c: b.getCenter(new THREE.Vector3()), p0: o.position.clone(), q0: o.quaternion.clone(), nd: null, cur: new THREE.Vector3(), home: null });
+            });
+            const cs = 0.15, x0 = all.min.x + 0.3, z0 = all.min.z + 0.3;
+            const nx = Math.max(1, Math.floor((all.max.x - 0.3 - x0) / cs)), nz = Math.max(1, Math.floor((all.max.z - 0.3 - z0) / cs));
+            const blocked = new Uint8Array(nx * nz);
+            for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+                const x = x0 + (i + 0.5) * cs, z = z0 + (j + 0.5) * cs;
+                if (obst.some(b => b.max.y > 0.15 && b.min.y < 1.1 && x > b.min.x - 0.22 && x < b.max.x + 0.22 && z > b.min.z - 0.22 && z < b.max.z + 0.22)) blocked[j * nx + i] = 1;
+            }
+            const cell = (x, z) => ({ i: Math.min(nx - 1, Math.max(0, Math.floor((x - x0) / cs))), j: Math.min(nz - 1, Math.max(0, Math.floor((z - z0) / cs))) });
+            const free = (x, z) => { if (x < x0 || z < z0 || x > x0 + nx * cs || z > z0 + nz * cs) return false; const c = cell(x, z); return !blocked[c.j * nx + c.i]; };
+            const nearestFree = (x, z) => {
+                const c = cell(x, z); let best = null, bd = 1e9;
+                for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) if (!blocked[j * nx + i]) { const d = (i - c.i) ** 2 + (j - c.j) ** 2; if (d < bd) { bd = d; best = { i, j }; } }
+                return best;
+            };
+            const path = (fx, fz, tx, tz) => {
+                const s = nearestFree(fx, fz), e = nearestFree(tx, tz); if (!s || !e) return null;
+                const N = nx * nz, gS = new Float32Array(N).fill(1e9), from = new Int32Array(N).fill(-1), closed = new Uint8Array(N);
+                const start = s.j * nx + s.i, goal = e.j * nx + e.i;
+                const h = (k) => Math.hypot(k % nx - e.i, Math.floor(k / nx) - e.j);
+                const open = [start]; gS[start] = 0;
+                while (open.length) {
+                    let bi = 0; for (let k = 1; k < open.length; k++) if (gS[open[k]] + h(open[k]) < gS[open[bi]] + h(open[bi])) bi = k;
+                    const cur = open.splice(bi, 1)[0]; if (cur === goal) break; closed[cur] = 1;
+                    const ci = cur % nx, cj = (cur - ci) / nx;
+                    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+                        if (!di && !dj) continue;
+                        const ni = ci + di, nj = cj + dj; if (ni < 0 || nj < 0 || ni >= nx || nj >= nz) continue;
+                        const nk = nj * nx + ni; if (blocked[nk] || closed[nk]) continue;
+                        if (di && dj && (blocked[cj * nx + ni] || blocked[nj * nx + ci])) continue;
+                        const g2 = gS[cur] + Math.hypot(di, dj);
+                        if (g2 < gS[nk]) { gS[nk] = g2; from[nk] = cur; if (!open.includes(nk)) open.push(nk); }
+                    }
+                }
+                if (goal !== start && from[goal] < 0) return null;
+                const out = []; let k = goal;
+                for (;;) { out.push(new THREE.Vector3(x0 + ((k % nx) + 0.5) * cs, 0, z0 + (Math.floor(k / nx) + 0.5) * cs)); if (k === start) break; k = from[k]; }
+                return out.reverse();
+            };
+            return { decor, free, path };
+        }
+
+        function extraTidyIK(gltf, g, idx, ctx, holder) {
+            if (!ctx.decor.length) return null;
+            const hands = [], feet = [], spines = []; let headB = null, neckB = null;
+            gltf.scene.traverse(o => {
+                if (!o.isBone) return;
+                const raw = (o.name || '').toLowerCase(), n = raw.replace(/[^a-z]/g, '');
+                if (/(^|[^a-z])hand([^a-z]|$)|hand$/.test(raw) && !/thumb|index|middle|ring|pinky|finger|end/.test(raw)) hands.push(o);
+                else if (/(^|[^a-z])foot([^a-z]|$)|foot$|ankle/.test(raw) && !/toe|end/.test(raw)) feet.push(o);
+                else if (/(spine|chest)/.test(n) && !/end/.test(n)) spines.push(o);
+                else if (/head/.test(n) && !/top|end|nub|twist/.test(n)) { if (!headB) headB = o; }
+                else if (/neck/.test(n) && !/end|twist/.test(n)) { if (!neckB) neckB = o; }
+            });
+            const up = (b) => { let q = b && b.parent; while (q && q.isBone && /twist|roll|offset|helper|corrective/i.test(q.name || '')) q = q.parent; return q && q.isBone ? q : null; };
+            const arms = hands.slice(0, 2).map(h => { const f = up(h), u = f && up(f); return { h, f, u }; }).filter(a => a.f && a.u);
+            const legs = feet.slice(0, 2).map(f => { const c = up(f), t = c && up(c); return { f, c, t }; }).filter(l => l.c && l.t);
+            const rigged = arms.length > 0;
+            g.rotation.order = 'YXZ';
+            const hips = legs.length ? up(legs[0].t) : null;
+            const resetList = [];
+            arms.forEach(a => resetList.push(a.u, a.f)); legs.forEach(l => resetList.push(l.t, l.c, l.f));
+            spines.forEach(b => resetList.push(b)); if (neckB) resetList.push(neckB); if (headB) resetList.push(headB); if (hips) resetList.push(hips);
+            const rest = new Map(resetList.map(b => [b, b.quaternion.clone()]));
+            const hipsPos0 = hips ? hips.position.clone() : null;
+            const sp = spines.length ? spines[0] : null;
+            const T1 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0);
+            const wpos = (b) => b.getWorldPosition(T1).clone();
+            const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion();
+            const rotW = (bone, axis, ang) => {          // rotate a bone about a WORLD axis, whatever its local axes are
+                if (!bone || !ang) return;
+                const pq = bone.parent.getWorldQuaternion(qa), R = qb.setFromAxisAngle(axis, ang);
+                bone.quaternion.copy(qc.copy(pq).invert().multiply(R).multiply(pq).multiply(bone.quaternion));
+                bone.updateMatrixWorld(true);
+            };
+            const aim = (bone, child, target) => {
+                const p = wpos(bone), c = wpos(child);
+                const cur = c.sub(p).normalize(), want = target.clone().sub(p).normalize();
+                if (cur.lengthSq() < 1e-8 || want.lengthSq() < 1e-8) return;
+                const q = new THREE.Quaternion().setFromUnitVectors(cur, want), pq = bone.parent.getWorldQuaternion(new THREE.Quaternion());
+                bone.quaternion.copy(pq.clone().invert().multiply(q).multiply(pq).multiply(bone.quaternion));
+                bone.updateMatrixWorld(true);
+            };
+            // two-bone IK: put the end joint at 'target', bending the middle joint towards 'pole'
+            const solve2 = (upper, lower, end, target, pole) => {
+                const S = wpos(upper), K = wpos(lower), A = wpos(end), L1 = S.distanceTo(K), L2 = K.distanceTo(A);
+                const dv = target.clone().sub(S), d = Math.max(0.05, Math.min(dv.length(), (L1 + L2) * 0.999)), dir = dv.normalize();
+                const aa = (d * d + L1 * L1 - L2 * L2) / (2 * d), hh = Math.sqrt(Math.max(0, L1 * L1 - aa * aa));
+                const pl = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+                aim(upper, lower, S.clone().addScaledVector(dir, aa).addScaledVector(pl, hh));
+                aim(lower, end, S.clone().addScaledVector(dir, d));
+            };
+            const st = { s: 'wait', t: 0.8 + idx * 1.5, path: null, pi: 0, item: null, w: 0, walkP: 0, v: 0, last: null, breath: idx * 2 };
+            const gq = new THREE.Quaternion(), hq = new THREE.Quaternion(), footRel = [null, null];
+            const legZ = [0, 0], legSide = [1, -1];
+            const turn = (to, k) => { let d = to - g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); g.rotation.y += d * Math.min(1, k); return Math.abs(d); };
+            const angTo = (to) => { const d = to - g.rotation.y; return Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); };
+            const pick = () => {
+                const cands = ctx.decor.filter(d => d !== st.last).sort(() => Math.random() - 0.5).slice(0, 6);
+                for (const d of cands) {
+                    let best = null, bd = 1e9;
+                    for (const r of [0.5, 0.65, 0.8, 1.0, 1.25]) for (let k = 0; k < 12; k++) {
+                        const x = d.c.x + Math.cos(k * Math.PI / 6) * r, z = d.c.z + Math.sin(k * Math.PI / 6) * r;
+                        if (!ctx.free(x, z)) continue;
+                        const dd = (x - g.position.x) ** 2 + (z - g.position.z) ** 2; if (dd < bd) { bd = dd; best = { x, z }; }
+                    }
+                    if (!best) continue;
+                    const pth = ctx.path(g.position.x, g.position.z, best.x, best.z);
+                    if (pth) { st.item = d; st.path = pth; st.pi = 0; st.s = 'walk'; return; }
+                }
+                st.t = 1.5;
+            };
+            const moveItem = (d, n, lift) => {      // n: 0..1 progress of the carry, lift: metres above its surface
+                const o = d.o, par = o.parent; if (!par) return;
+                par.updateWorldMatrix(true, false); holder.getWorldQuaternion(hq);
+                const inv = par.matrixWorld.clone().invert(), origin = new THREE.Vector3().applyMatrix4(inv);
+                d.cur.set(d.nd.dx * n, lift, d.nd.dz * n);
+                const dl = d.cur.clone().applyQuaternion(hq).applyMatrix4(inv).sub(origin);
+                o.position.copy(d.p0).add(dl);
+                const pq = par.getWorldQuaternion(new THREE.Quaternion());
+                const ry = new THREE.Quaternion().setFromAxisAngle(UP, d.nd.yaw * n);
+                o.quaternion.copy(pq.clone().invert().multiply(ry).multiply(pq).multiply(d.q0));
+            };
+            return (dt) => {
+                // ================= behaviour =================
+                let walking = false, goalV = 0;
+                if (st.s === 'wait') {
+                    st.w = Math.max(0, st.w - dt * 2); st.t -= dt; if (st.t <= 0) pick();
+                } else if (st.s === 'walk') {
+                    st.w = Math.max(0, st.w - dt * 3);
+                    const tp = st.path[st.pi], dx = tp.x - g.position.x, dz = tp.z - g.position.z, dist = Math.hypot(dx, dz);
+                    const head = Math.atan2(dx, dz), off = angTo(head);
+                    if (dist < 0.1 && st.pi < st.path.length - 1) st.pi++;
+                    else if (dist < 0.06) { st.s = 'work'; st.t = 3.2; const it = st.item; if (!it.home) it.home = it.c.clone(); const a = Math.random() * 6.283, r = Math.random() * 0.3; it.nd = { dx: it.home.x + Math.cos(a) * r - it.c.x, dz: it.home.z + Math.sin(a) * r - it.c.z, yaw: (Math.random() - 0.5) * 1.2 }; it.cur = it.cur || new THREE.Vector3(); }
+                    else {
+                        turn(head, dt * 7);
+                        const last = st.pi >= st.path.length - 1;
+                        goalV = off > 0.5 ? 0 : 0.95 * (last ? Math.min(1, 0.3 + dist / 0.6) : 1);
+                        walking = true;
+                    }
+                } else if (st.s === 'work') {
+                    const d = st.item;
+                    turn(Math.atan2(d.c.x + d.cur.x - g.position.x, d.c.z + d.cur.z - g.position.z), dt * 5);
+                    const p = 1 - st.t / 3.2;
+                    st.w += ((p > 0.12 && p < 0.82 ? 1 : 0) - st.w) * Math.min(1, dt * 3.5);
+                    const n = Math.min(1, Math.max(0, (p - 0.28) / 0.42)), e = n * n * (3 - 2 * n);
+                    moveItem(d, e, 0.08 * Math.sin(Math.PI * e));
+                    st.t -= dt;
+                    if (st.t <= 0) {
+                        d.p0 = d.o.position.clone(); d.q0 = d.o.quaternion.clone(); d.c.add(new THREE.Vector3(d.nd.dx, 0, d.nd.dz)); d.cur.set(0, 0, 0); d.nd = null;
+                        st.last = d; st.s = 'wait'; st.t = 1 + Math.random() * 2.5;
+                    }
+                }
+                st.v += (goalV - st.v) * Math.min(1, dt * 3);
+                if (st.v < 0.01) st.v = 0;
+                if (st.v > 0) {
+                    const tp = st.path && st.path[Math.min(st.pi, st.path.length - 1)];
+                    if (walking && tp) { const dx = tp.x - g.position.x, dz = tp.z - g.position.z, dl = Math.hypot(dx, dz) || 1; g.position.x += dx / dl * st.v * dt; g.position.z += dz / dl * st.v * dt; }
+                    st.walkP += dt * Math.PI * 2 * st.v / 1.1;      // one full stride cycle (two steps) per 1.1 m
+                }
+                st.breath += dt;
+                const amp = Math.min(1, st.v / 0.9);
+                if (!rigged) {   // no skeleton: doll motion
+                    g.position.y = Math.abs(Math.sin(st.walkP * 2)) * 0.02 * amp;
+                    g.rotation.z = Math.sin(st.walkP) * 0.03 * amp;
+                    g.rotation.x = st.w * (0.10 + Math.sin(st.breath * 3) * 0.025);
+                    return;
+                }
+                // ================= pose =================
+                resetList.forEach(b => b.quaternion.copy(rest.get(b)));
+                if (hips) hips.position.copy(hipsPos0);
+                g.updateMatrixWorld(true); g.getWorldQuaternion(gq);
+                const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(gq), right = new THREE.Vector3(1, 0, 0).applyQuaternion(gq), gp = g.getWorldPosition(new THREE.Vector3());
+                const T = st.item ? holder.localToWorld(st.item.c.clone().add(st.item.cur || new THREE.Vector3())) : null;
+                const th = T ? T.y - gp.y : 1;
+                const sq = T ? st.w * Math.min(0.3, Math.max(0, (0.85 - th) * 0.45)) : 0;      // knees bend for low objects
+                const ph = st.walkP, TAU = Math.PI * 2;
+                // remember rest foot data once
+                if (legs.length && !footRel[0]) legs.forEach((l, k) => { footRel[k] = gq.clone().invert().multiply(l.f.getWorldQuaternion(new THREE.Quaternion())); });
+                const footRest = legs.map(l => wpos(l.f));
+                legs.forEach((l, k) => { legSide[k] = Math.sign(footRest[k].clone().sub(gp).dot(right)) || (k ? -1 : 1); });
+                const side0 = legSide[0] || 1;
+                // --- pelvis: bob, sway, squat, twist ---
+                if (hips) {
+                    const bob = -0.02 * amp * 0.5 * (1 + Math.cos(2 * ph)), sway = 0.025 * amp * Math.cos(ph - 0.6 * Math.PI) * side0;
+                    const wp = wpos(hips).add(UP.clone().multiplyScalar(bob - sq)).addScaledVector(right, sway).addScaledVector(fwd, sq * 0.4);
+                    hips.position.copy(hips.parent.worldToLocal(wp)); hips.updateMatrixWorld(true);
+                    const tw = Math.cos(ph - 1.6 * Math.PI) * amp;
+                    rotW(hips, UP, -side0 * 0.07 * tw);
+                    if (sp) rotW(sp, UP, side0 * 0.05 * tw);
+                    if (neckB) rotW(neckB, UP, side0 * 0.02 * tw);
+                }
+                // --- legs: feet planted on the floor while the body moves over them ---
+                legs.forEach((l, k) => {
+                    const phi = (((ph / TAU) + 0.5 * k) % 1 + 1) % 1, stance = 0.6, zAmp = 0.33 * amp;
+                    let z, lift = 0, pitch = 0;
+                    if (phi < stance) { const u = phi / stance; z = zAmp * (1 - 2 * u); pitch = Math.max(0, (u - 0.75) / 0.25) * 0.5 * amp; }
+                    else { const u = (phi - stance) / (1 - stance), s = u * u * (3 - 2 * u); z = zAmp * (-1 + 2 * s); lift = Math.sin(Math.PI * u) * 0.09 * amp; pitch = (0.35 * (1 - u) - 0.25 * u) * amp; }
+                    legZ[k] = z;
+                    const target = footRest[k].clone().addScaledVector(fwd, z).addScaledVector(UP, lift);
+                    solve2(l.t, l.c, l.f, target, fwd.clone().addScaledVector(right, legSide[k] * 0.12));
+                    if (footRel[k]) {   // keep the foot flat (plus toe-off / heel-strike pitch)
+                        const want = qb.setFromAxisAngle(right, pitch).multiply(new THREE.Quaternion().copy(gq).multiply(footRel[k]));
+                        const pq = l.f.parent.getWorldQuaternion(qa);
+                        l.f.quaternion.copy(qc.copy(pq).invert().multiply(want)); l.f.updateMatrixWorld(true);
+                    }
+                });
+                // --- torso: breathing, bend towards the work, look at it ---
+                const br = Math.sin(st.breath * 1.7) * 0.012;
+                if (sp) rotW(sp, right, br + (T ? st.w * Math.min(0.7, Math.max(0, (0.95 - th) * 0.55)) : 0));
+                if (T && headB && st.w > 0.01) {
+                    const dir = T.clone().sub(wpos(headB)), yawA = Math.atan2(dir.dot(right), dir.dot(fwd)), pitA = Math.atan2(-dir.y, Math.hypot(dir.x, dir.z));
+                    const cl = (v, m) => Math.max(-m, Math.min(m, v));
+                    if (neckB) { rotW(neckB, UP, cl(yawA, 0.9) * 0.35 * st.w); rotW(neckB, right, cl(pitA, 0.8) * 0.25 * st.w); }
+                    rotW(headB, UP, cl(yawA, 0.9) * 0.5 * st.w); rotW(headB, right, cl(pitA, 0.8) * 0.35 * st.w);
+                }
+                // --- arms: counter-swing while walking, hands to the object while working ---
+                arms.forEach((a, k) => {
+                    const S = wpos(a.u), E0 = wpos(a.f), H0 = wpos(a.h), L1 = S.distanceTo(E0), L2 = E0.distanceTo(H0);
+                    const side = Math.sign(S.clone().sub(gp).dot(right)) || (k ? -1 : 1);
+                    const keep = /^zr_/i.test(a.h.name || '');
+                    let zs = 0; for (let j = 0; j < legs.length; j++) if (legSide[j] === side) zs = legZ[j];
+                    const swing = -zs / 0.33 * 0.38 * amp, flex = (0.25 + 0.5 * Math.max(0, swing)) * amp;
+                    let upDir, foDir;
+                    if (keep) { upDir = E0.clone().sub(S).normalize(); foDir = H0.clone().sub(E0).normalize(); }
+                    else {
+                        upDir = DOWN.clone().addScaledVector(right, side * 0.1).normalize().applyAxisAngle(right, -swing);
+                        foDir = upDir.clone().applyAxisAngle(right, -(0.12 + flex));
+                    }
+                    let upT = S.clone().addScaledVector(upDir, L1), hand = null;
+                    if (T && st.w > 0.01) {
+                        const tgt = T.clone().addScaledVector(right, side * 0.045), dv = tgt.clone().sub(S), d = Math.max(0.05, Math.min(dv.length(), (L1 + L2) * 0.98)), dir = dv.normalize();
+                        const aa = (d * d + L1 * L1 - L2 * L2) / (2 * d), hh = Math.sqrt(Math.max(0, L1 * L1 - aa * aa));
+                        const pole = DOWN.clone().addScaledVector(dir, -DOWN.dot(dir)).addScaledVector(right, side * 0.4).normalize();
+                        const E = S.clone().addScaledVector(dir, aa).addScaledVector(pole, hh);
+                        upT = upT.clone().lerp(E, st.w); hand = S.clone().addScaledVector(dir, d);
+                    }
+                    aim(a.u, a.f, upT);
+                    const E = wpos(a.f), restF = E.clone().addScaledVector(foDir, L2);
+                    aim(a.f, a.h, hand ? restF.clone().lerp(hand, st.w) : restF);
+                });
+            };
+        }
+
+        // =====================================================================================================
+        // Motion capture: real Mixamo clips (walk, pick up) are played on a hidden Mixamo skeleton and retargeted
+        // onto each character's own bones (rotation deltas for torso/head/feet, bone directions for arms and legs).
+        // Put Catwalk_Walk_Turn_180_Tight.fbx, Picking_Up_Object.fbx and Picking_Up.fbx next to index.html.
+        // =====================================================================================================
+        const MOCAP = { state: 'new', clips: {} };
+        const MOCAP_FILES = { walk: 'Catwalk_Walk_Turn_180_Tight.fbx', pickHigh: 'Picking_Up_Object.fbx', pickLow: 'Picking_Up.fbx', idle: 'Idle.fbx', turn: 'Turning.fbx' };
+        const MOCAP_OPTIONAL = ['idle', 'turn'];
+        const MOCAP_INFO = { walk: { t0: 2.4, T: 1.2 }, pickHigh: { grab: 1.45, cut: 3.4 }, pickLow: { grab: 2.4, cut: 6.3 } };
+        function mocapPrep(root) {
+            const clip = root.animations.slice().sort((a, b) => b.tracks.length - a.tracks.length)[0];
+            const fb = (rx) => { let r = null; root.traverse(o => { if (!r && o.isBone && rx.test(o.name)) r = o; }); return r; };
+            const B = { hips: fb(/Hips$/), spine: fb(/Spine$/), spine1: fb(/Spine1$/), spine2: fb(/Spine2$/), neck: fb(/Neck$/), head: fb(/Head$/) };
+            ['Left', 'Right'].forEach(s => {
+                const c = s[0];
+                B['arm' + c] = fb(new RegExp(s + 'Arm$')); B['fore' + c] = fb(new RegExp(s + 'ForeArm$')); B['hand' + c] = fb(new RegExp(s + 'Hand$'));
+                B['up' + c] = fb(new RegExp(s + 'UpLeg$')); B['leg' + c] = fb(new RegExp(s + 'Leg$')); B['foot' + c] = fb(new RegExp(s + 'Foot$'));
+            });
+            const S = { root, clip, B, mixer: new THREE.AnimationMixer(root) };
+            S.mixer.clipAction(clip).play();
+            S.rest = mocapSample(S);                     // sampled before the mixer has touched anything: the T-pose
+            return S;
+        }
+        function mocapSample(S) {
+            S.root.updateMatrixWorld(true);
+            const inv = S.root.getWorldQuaternion(new THREE.Quaternion()).invert(), rp = S.root.getWorldPosition(new THREE.Vector3());
+            const o = { q: {}, p: {} };
+            for (const k in S.B) {
+                const b = S.B[k]; if (!b) continue;
+                o.q[k] = b.getWorldQuaternion(new THREE.Quaternion()).premultiply(inv);
+                o.p[k] = b.getWorldPosition(new THREE.Vector3()).sub(rp).applyQuaternion(inv);
+            }
+            return o;
+        }
+        function mocapAt(S, t) { S.mixer.setTime(Math.max(0, Math.min(S.clip.duration - 0.001, t))); return mocapSample(S); }
+        // Mirror a sample left<->right (lets the right-turn clip also serve for left turns)
+        const MOCAP_SWAP = { armL: 'armR', armR: 'armL', foreL: 'foreR', foreR: 'foreL', handL: 'handR', handR: 'handL', upL: 'upR', upR: 'upL', legL: 'legR', legR: 'legL', footL: 'footR', footR: 'footL' };
+        function mocapMirror(smp) {
+            const o = { q: {}, p: {} };
+            for (const k in smp.q) { const s = MOCAP_SWAP[k] || k, q = smp.q[s], p = smp.p[s]; o.q[k] = new THREE.Quaternion(q.x, -q.y, -q.z, q.w); o.p[k] = new THREE.Vector3(-p.x, p.y, p.z); }
+            return o;
+        }
+        function mocapYaw(S, smp) { const d = smp.q.hips.clone().multiply(S.rest.q.hips.clone().invert()); return 2 * Math.atan2(d.y, d.w); }
+        function mocapLoad() {
+            if (MOCAP.state !== 'new') return;
+            MOCAP.state = 'loading';
+            Promise.all(Object.keys(MOCAP_FILES).map(k => fetchGlb(MOCAP_FILES[k]).then(buf => [k, mocapPrep(new THREE.FBXLoader().parse(buf, ''))]).catch(err => { if (MOCAP_OPTIONAL.includes(k)) { console.warn('[mocap] optional clip missing:', MOCAP_FILES[k]); return [k, null]; } throw err; })))
+                .then(list => { list.forEach(([k, v]) => { if (v) MOCAP.clips[k] = v; }); MOCAP.state = 'ready'; console.log('[mocap] clips ready'); })
+                .catch(err => { MOCAP.state = 'failed'; console.warn('[mocap] clips not loaded, using procedural motion. Put the 3 .fbx animation files next to index.html:', err); });
+        }
+
+        function extraRigInfo(gltf) {
+            const hands = [], feet = [], spines = []; let headB = null, neckB = null;
+            gltf.scene.traverse(o => {
+                if (!o.isBone) return;
+                const raw = (o.name || '').toLowerCase(), n = raw.replace(/[^a-z]/g, '');
+                if (/(^|[^a-z])hand([^a-z]|$)|hand$/.test(raw) && !/thumb|index|middle|ring|pinky|finger|end/.test(raw)) hands.push(o);
+                else if (/(^|[^a-z])foot([^a-z]|$)|foot$|ankle/.test(raw) && !/toe|end/.test(raw)) feet.push(o);
+                else if (/(spine|chest)/.test(n) && !/end/.test(n)) spines.push(o);
+                else if (/head/.test(n) && !/top|end|nub|twist/.test(n)) { if (!headB) headB = o; }
+                else if (/neck/.test(n) && !/end|twist/.test(n)) { if (!neckB) neckB = o; }
+            });
+            const up = (b) => { let q = b && b.parent; while (q && q.isBone && /twist|roll|offset|helper|corrective/i.test(q.name || '')) q = q.parent; return q && q.isBone ? q : null; };
+            const arms = hands.slice(0, 2).map(h => { const f = up(h), u = f && up(f); return { h, f, u }; }).filter(a => a.f && a.u);
+            const legs = feet.slice(0, 2).map(f => { const c = up(f), t = c && up(c); return { f, c, t }; }).filter(l => l.c && l.t);
+            return { arms, legs, spines, neckB, headB, hips: legs.length ? up(legs[0].t) : null, rigged: arms.length > 0 };
+        }
+
+        function extraMocapChar(gltf, g, idx, ctx, holder) {
+            const info = extraRigInfo(gltf);
+            if (!info.rigged || !info.hips || info.legs.length < 2 || info.arms.length < 2 || !info.spines.length) return null;
+            const { arms, legs, spines, neckB, headB, hips } = info;
+            const resetList = [];
+            arms.forEach(a => resetList.push(a.u, a.f, a.h)); legs.forEach(l => resetList.push(l.t, l.c, l.f));
+            spines.forEach(b => resetList.push(b)); if (neckB) resetList.push(neckB); if (headB) resetList.push(headB); resetList.push(hips);
+            const rest = new Map(resetList.map(b => [b, b.quaternion.clone()])), hipsPos0 = hips.position.clone();
+            const V3 = THREE.Vector3, Q4 = THREE.Quaternion, UP = new V3(0, 1, 0), DOWN = new V3(0, -1, 0);
+            const T1 = new V3(), qa = new Q4(), qb = new Q4(), qc = new Q4();
+            const wpos = (b) => b.getWorldPosition(T1).clone();
+            const setWorld = (b, wq) => { const pq = b.parent.getWorldQuaternion(qa); b.quaternion.copy(qc.copy(pq).invert().multiply(wq)); b.updateMatrixWorld(true); };
+            const rotW = (bone, axis, ang) => {
+                if (!bone || !ang) return;
+                const pq = bone.parent.getWorldQuaternion(qa), R = qb.setFromAxisAngle(axis, ang);
+                bone.quaternion.copy(qc.copy(pq).invert().multiply(R).multiply(pq).multiply(bone.quaternion)); bone.updateMatrixWorld(true);
+            };
+            const aim = (bone, child, target) => {
+                const p = wpos(bone), c = wpos(child), cur = c.sub(p).normalize(), want = target.clone().sub(p).normalize();
+                if (cur.lengthSq() < 1e-8 || want.lengthSq() < 1e-8) return;
+                const q = new Q4().setFromUnitVectors(cur, want), pq = bone.parent.getWorldQuaternion(new Q4());
+                bone.quaternion.copy(pq.clone().invert().multiply(q).multiply(pq).multiply(bone.quaternion)); bone.updateMatrixWorld(true);
+            };
+            const solve2 = (upper, lower, end, target, pole) => {
+                const S = wpos(upper), K = wpos(lower), A = wpos(end), L1 = S.distanceTo(K), L2 = K.distanceTo(A);
+                const dv = target.clone().sub(S), d = Math.max(0.05, Math.min(dv.length(), (L1 + L2) * 0.999)), dir = dv.normalize();
+                const aa = (d * d + L1 * L1 - L2 * L2) / (2 * d), hh = Math.sqrt(Math.max(0, L1 * L1 - aa * aa));
+                const pl = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+                aim(upper, lower, S.clone().addScaledVector(dir, aa).addScaledVector(pl, hh));
+                aim(lower, end, S.clone().addScaledVector(dir, d));
+            };
+            const gq = new Q4(), ginv = new Q4();
+            let rt = null;           // character-frame rest data, captured on the first tick (bones are at rest then)
+            const st = { s: 'wait', t: 0.6 + idx * 2.2, path: null, pi: 0, job: null, last: null, v: 0, walkT: idx * 0.4, clipT: 0, mode: 'idle', breath: idx * 2, idleT: idx * 1.7, turn: null, carrying: false, grabOff: null, grabAt: 0, carryW: 0 };
+            let blend = null, lastPose = null, turnSmp = null;
+            const snap = () => ({ q: new Map(resetList.map(b => [b, b.quaternion.clone()])), hp: hips.position.clone() });
+            const angTo = (to) => { const d = to - g.rotation.y; return Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); };
+            const turnTo = (to, k) => { let d = to - g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); g.rotation.y += Math.max(-k, Math.min(k, d)); };
+
+            const initRest = () => {
+                const gp = g.getWorldPosition(new V3());
+                rt = { Q: new Map(), right: 0 };
+                resetList.forEach(b => rt.Q.set(b, ginv.clone().multiply(b.getWorldQuaternion(new Q4()))));
+                rt.hipsP = wpos(hips).sub(gp).applyQuaternion(ginv);
+                const len = (l) => wpos(l.t).distanceTo(wpos(l.c)) + wpos(l.c).distanceTo(wpos(l.f));
+                rt.leg = len(legs[0]);
+                rt.scale = rt.leg / 0.89;                                  // body size relative to the Mixamo character
+                const sideOf = (b) => Math.sign(wpos(b).sub(gp).applyQuaternion(ginv).x) || 1;
+                rt.armSide = arms.map(a => sideOf(a.u)); rt.legSide = legs.map(l => sideOf(l.t));
+                rt.armR = arms[rt.armSide[0] < 0 ? 0 : 1];                  // Mixamo "Right" is at -x in its own frame
+                rt.hipsY = rt.hipsP.y;
+            };
+            const dirOf = (a, k1, k2, yawInv) => a.p[k2].clone().sub(a.p[k1]).normalize().applyQuaternion(yawInv);
+
+            // Copy the animation sample onto this character. extra: {dy: hips shift (m), lean: forward bend (rad)}
+            const retarget = (S, a, opt, extra) => {
+                const r = S.rest, hq = new Q4();
+                resetList.forEach(b => b.quaternion.copy(rest.get(b))); hips.position.copy(hipsPos0); g.updateMatrixWorld(true);
+                const gp = g.getWorldPosition(new V3());
+                const delta = (k) => a.q[k].clone().multiply(r.q[k].clone().invert());
+                let yawInv = new Q4();
+                const dH = delta('hips');
+                if (opt.noYaw) yawInv.setFromAxisAngle(UP, -2 * Math.atan2(dH.y, dH.w));
+                const D = (k) => yawInv.clone().multiply(delta(k));
+                const world = (b, d) => gq.clone().multiply(d).multiply(rt.Q.get(b));
+                const kPos = rt.leg / (r.p.upL.distanceTo(r.p.legL) + r.p.legL.distanceTo(r.p.footL));
+                const dh = D('hips'), ds2 = D('spine2'), dhead = D('head');
+                const sp = a.p.hips.clone().sub(r.p.hips); if (opt.noRoot) { sp.x = 0; sp.z = 0; }
+                const shift = new V3(0, -(extra.dy || 0), 0);
+                const hw = gp.clone().add(rt.hipsP.clone().add(sp.multiplyScalar(kPos)).applyQuaternion(gq)).add(shift);
+                setWorld(hips, world(hips, dh)); hips.position.copy(hips.parent.worldToLocal(hw)); hips.updateMatrixWorld(true);
+                spines.forEach((b, i) => setWorld(b, world(b, dh.clone().slerp(ds2, (i + 1) / spines.length))));
+                if (extra.lean) rotW(spines[0], new V3(1, 0, 0).applyQuaternion(gq), extra.lean);
+                if (neckB) setWorld(neckB, world(neckB, ds2.clone().slerp(dhead, 0.5)));
+                if (headB) setWorld(headB, world(headB, dhead));
+                arms.forEach((ar, i) => {
+                    const c = rt.armSide[i] > 0 ? 'L' : 'R';
+                    aim(ar.u, ar.f, wpos(ar.u).add(dirOf(a, 'arm' + c, 'fore' + c, yawInv).applyQuaternion(gq)));
+                    aim(ar.f, ar.h, wpos(ar.f).add(dirOf(a, 'fore' + c, 'hand' + c, yawInv).applyQuaternion(gq)));
+                });
+                legs.forEach((l, i) => {
+                    const c = rt.legSide[i] > 0 ? 'L' : 'R';
+                    aim(l.t, l.c, wpos(l.t).add(dirOf(a, 'up' + c, 'leg' + c, yawInv).applyQuaternion(gq)));
+                    aim(l.c, l.f, wpos(l.c).add(dirOf(a, 'leg' + c, 'foot' + c, yawInv).applyQuaternion(gq)));
+                    setWorld(l.f, world(l.f, D('foot' + c)));
+                });
+                if (Math.abs(extra.dy || 0) > 0.004) {      // hips were lowered: re-plant the feet where the clip had them
+                    legs.forEach((l, i) => {
+                        const fw = wpos(l.f).sub(shift), keep = l.f.getWorldQuaternion(new Q4());
+                        solve2(l.t, l.c, l.f, fw, new V3(0, 0, 1).applyQuaternion(gq));
+                        setWorld(l.f, keep);
+                    });
+                }
+            };
+
+            const startJob = () => {
+                const gy = g.position.y;
+                const cands = ctx.decor.filter(d => d !== st.last && d.c.y - gy > -0.1 && d.c.y - gy < 1.4).sort(() => Math.random() - 0.5);
+                for (const d of cands) {
+                    const low = d.c.y - gy < 0.6, key = low ? 'pickLow' : 'pickHigh', rs = (low ? 0.42 : 0.55) * rt.scale;
+                    if (!d.home) d.home = d.c.clone();
+                    const ang = Math.random() * 6.283, rad = 0.15 + Math.random() * 0.2;
+                    const spot = new V3(d.home.x + Math.cos(ang) * rad, d.c.y, d.home.z + Math.sin(ang) * rad);
+                    const stand = (c) => {
+                        let best = null, bd = 1e9;
+                        for (const r of [rs, rs + 0.12, rs + 0.25, rs + 0.4]) for (let k = 0; k < 12; k++) {
+                            const x = c.x + Math.cos(k * Math.PI / 6) * r, z = c.z + Math.sin(k * Math.PI / 6) * r;
+                            if (!ctx.free(x, z)) continue;
+                            const dd = (x - g.position.x) ** 2 + (z - g.position.z) ** 2; if (dd < bd) { bd = dd; best = { x, z }; }
+                        }
+                        return best;
+                    };
+                    const s1 = stand(d.c), s2 = stand(spot);
+                    if (!s1 || !s2) continue;
+                    const p1 = ctx.path(g.position.x, g.position.z, s1.x, s1.z); if (!p1) continue;
+                    st.job = { d, key, s1, s2, spot, T0: null }; st.path = p1; st.pi = 0; st.s = 'goPick'; return;
+                }
+                st.t = 1.5;
+            };
+
+            return (dt) => {
+                const C = MOCAP.clips;
+                g.rotation.order = 'YXZ';
+                resetList.forEach(b => b.quaternion.copy(rest.get(b))); hips.position.copy(hipsPos0);
+                g.updateMatrixWorld(true); g.getWorldQuaternion(gq); ginv.copy(gq).invert();
+                if (!rt) initRest();
+                const vWalk = 0.96 * rt.scale;
+                st.breath += dt;
+                // ---------------- behaviour ----------------
+                let want = 'idle', goalV = 0, rate = 1, reverse = false;
+                const J = st.job, info2 = J && MOCAP_INFO[J.key];
+                const follow = (next) => {
+                    const last = st.pi >= st.path.length - 1, tp = st.path[st.pi], dx = tp.x - g.position.x, dz = tp.z - g.position.z, dist = Math.hypot(dx, dz);
+                    if (dist < 0.12 && !last) { st.pi++; return; }
+                    if (dist < 0.07) { st.s = next; return; }
+                    const head = Math.atan2(dx, dz), off = angTo(head);
+                    if (maybeTurn(head, 0.6, st.v < 0.3)) { stepTurn(); return; }
+                    turnTo(head, dt * 4);
+                    goalV = vWalk * Math.max(0.3, 1 - off / 1.5) * (last ? Math.min(1, 0.35 + dist / 0.5) : 1);
+                    want = 'walk';
+                };
+                const maybeTurn = (hd, min, ok) => {
+                    if (!C.turn || !ok) return false;
+                    let d = hd - g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d));
+                    if (Math.abs(d) < min) return false;
+                    st.turn = { y0: g.rotation.y, mirror: d > 0, scale: Math.max(0.55, Math.min(1.6, Math.abs(d) / 0.64)), t: 0, yaw0: null };
+                    return true;
+                };
+                const stepTurn = () => {      // plays the real turn-in-place clip; the body yaw it contains is applied to the character itself
+                    const T = st.turn, S = C.turn; T.t += dt;
+                    const get = (tt) => { const s = mocapAt(S, tt); return T.mirror ? mocapMirror(s) : s; };
+                    if (T.yaw0 === null) T.yaw0 = mocapYaw(S, get(0));
+                    turnSmp = get(Math.min(T.t, 1.9));
+                    g.rotation.y = T.y0 + (mocapYaw(S, turnSmp) - T.yaw0) * T.scale;
+                    want = 'turn';
+                    if (T.t >= 1.9) st.turn = null;
+                };
+                const face = (target, next, startT) => {
+                    const hd = Math.atan2(target.x - g.position.x, target.z - g.position.z), off = angTo(hd);
+                    if (off > 0.45 && maybeTurn(hd, 0.45, true)) stepTurn();
+                    else if (off > 0.08) turnTo(hd, dt * 2.5);
+                    else { st.s = next; st.clipT = startT; }
+                };
+                if (st.turn) stepTurn();
+                else if (st.s === 'wait') { st.t -= dt; if (st.t <= 0 && C.pickLow) startJob(); }
+                else if (st.s === 'goPick') follow('facePick');
+                else if (st.s === 'facePick') { const d = J.d; face({ x: d.c.x + d.cur.x, z: d.c.z + d.cur.z }, 'pickClip', 0); }
+                else if (st.s === 'pickClip') { want = 'pick'; st.clipT += dt; if (st.clipT >= info2.cut) { st.s = 'goPlace'; st.path = ctx.path(g.position.x, g.position.z, J.s2.x, J.s2.z); st.pi = 0; if (!st.path) st.s = 'placeClip'; } }
+                else if (st.s === 'goPlace') follow('facePlace');
+                else if (st.s === 'facePlace') face(J.spot, 'placeClip', info2.cut);
+                else if (st.s === 'placeClip') { want = 'pick'; reverse = true; st.clipT -= dt; if (st.clipT <= 0.35) { st.s = 'wait'; st.t = 1.5 + Math.random() * 3; st.last = J.d; st.job = null; } }
+                st.v += (goalV - st.v) * Math.min(1, dt * 3); if (st.v < 0.01) st.v = 0;
+                if (st.v > 0 && want === 'walk') { const tp = st.path && st.path[Math.min(st.pi, st.path.length - 1)]; if (tp) { const dx = tp.x - g.position.x, dz = tp.z - g.position.z, dl = Math.hypot(dx, dz) || 1; g.position.x += dx / dl * st.v * dt; g.position.z += dz / dl * st.v * dt; } }
+                if (want === 'walk') st.walkT += dt * (st.s.startsWith('face') ? rate : Math.max(0.45, Math.min(1.25, st.v / vWalk)));
+                if (want !== st.mode) { if (lastPose) blend = { from: lastPose, t: 0, dur: 0.3 }; st.mode = want; }
+
+                g.updateMatrixWorld(true); g.getWorldQuaternion(gq); ginv.copy(gq).invert();      // the behaviour above may have rotated the character
+                // ---------------- pose from the clip ----------------
+                const gp = g.getWorldPosition(new V3()), right = new V3(1, 0, 0).applyQuaternion(gq), fwd = new V3(0, 0, 1).applyQuaternion(gq);
+                let S, t, opt = {}, T = null, wg = 0;
+                if (want === 'walk') { S = C.walk; t = MOCAP_INFO.walk.t0 + (st.walkT % MOCAP_INFO.walk.T); opt = { noRoot: true, noYaw: true }; }
+                else if (want === 'pick') {
+                    S = C[J.key]; t = st.clipT;
+                    T = holder.localToWorld((reverse ? J.spot : J.d.c.clone().add(J.d.cur)).clone());
+                    wg = Math.max(0, 1 - Math.abs(st.clipT - info2.grab) / 0.55); wg = wg * wg * (3 - 2 * wg);
+                } else if (want === 'turn') { S = C.turn; opt = { noRoot: true, noYaw: true }; t = 0; }
+                else if (C.idle) { S = C.idle; st.idleT += dt; t = st.idleT % C.idle.clip.duration; }
+                else { S = C.pickHigh; t = 0; }
+                const smp = want === 'turn' ? turnSmp : mocapAt(S, t);
+                retarget(S, smp, opt, {});
+                if (T && wg > 0.01) {
+                    const dy = wpos(rt.armR.h).y - T.y;
+                    if (dy > 0.04) retarget(S, smp, opt, { dy: Math.min(0.22, dy * 0.55) * wg, lean: Math.min(0.6, dy * 0.9) * wg });
+                    const sideR = rt.armSide[arms.indexOf(rt.armR)];
+                    solve2(rt.armR.u, rt.armR.f, rt.armR.h, wpos(rt.armR.h).lerp(T, wg), DOWN.clone().addScaledVector(right, sideR * 0.4));
+                }
+                // ---------------- carrying ----------------
+                if (st.carrying && want !== 'pick') st.carryW = Math.min(1, st.carryW + dt * 3); else st.carryW = Math.max(0, st.carryW - dt * 4);
+                if (st.carryW > 0.01) {
+                    const sideR = rt.armSide[arms.indexOf(rt.armR)], sc = rt.scale;
+                    const chest = gp.clone().addScaledVector(right, sideR * 0.09 * sc).addScaledVector(UP, rt.hipsY * 1.42).addScaledVector(fwd, 0.30 * sc);
+                    solve2(rt.armR.u, rt.armR.f, rt.armR.h, wpos(rt.armR.h).lerp(chest, st.carryW), DOWN.clone().addScaledVector(right, sideR * 0.5));
+                }
+                // ---------------- idle life ----------------
+                if (want === 'idle' && !C.idle) {
+                    rotW(spines[spines.length - 1], right, Math.sin(st.breath * 1.7) * 0.012);
+                    if (headB) { rotW(headB, UP, Math.sin(st.breath * 0.35 + idx * 2) * 0.28); rotW(headB, right, Math.sin(st.breath * 0.23 + idx) * 0.06); }
+                }
+                // ---------------- smooth transitions between clips ----------------
+                if (blend) {
+                    blend.t += dt; const al = Math.min(1, blend.t / blend.dur), e = al * al * (3 - 2 * al);
+                    resetList.forEach(b => { const from = blend.from.q.get(b); if (from) b.quaternion.copy(from.clone().slerp(b.quaternion, e)); });
+                    hips.position.copy(blend.from.hp.clone().lerp(hips.position, e)); hips.updateMatrixWorld(true);
+                    if (al >= 1) blend = null;
+                }
+                lastPose = snap();
+                // ---------------- the object: grab, carry, put down ----------------
+                if (J) {
+                    const d = J.d, o = d.o, par = o.parent;
+                    if (want === 'pick' && !reverse && !st.carrying && st.clipT >= info2.grab) {
+                        st.carrying = true; st.grabAt = st.breath;
+                        const cw = holder.localToWorld(d.c.clone().add(d.cur));
+                        st.grabOff = cw.sub(wpos(rt.armR.h));
+                        d.cdelta = holder.localToWorld(d.c.clone().add(d.cur)).sub(o.getWorldPosition(new V3()));
+                    }
+                    if (want === 'pick' && reverse && st.carrying && st.clipT <= info2.grab) {     // put it down on the chosen spot
+                        st.carrying = false;
+                        if (par) { par.updateWorldMatrix(true, false); o.position.copy(par.worldToLocal(holder.localToWorld(J.spot.clone()).sub(d.cdelta))); }
+                        d.p0 = o.position.clone(); d.q0 = o.quaternion.clone(); d.c.copy(J.spot); d.cur.set(0, 0, 0);
+                    }
+                    if (st.carrying && par) {
+                        par.updateWorldMatrix(true, false);
+                        const k = Math.max(0, 1 - (st.breath - st.grabAt) / 0.3);
+                        const hold = wpos(rt.armR.h).addScaledVector(fwd, 0.06 * rt.scale).addScaledVector(UP, 0.02).add(st.grabOff.clone().multiplyScalar(k));
+                        o.position.copy(par.worldToLocal(hold.sub(d.cdelta)));
+                        d.c.copy(holder.worldToLocal(wpos(rt.armR.h)));   // keep the logical centre in sync (holder space)
+                        d.cur.set(0, 0, 0);
+                    }
+                }
+            };
+        }
+
+        // Public entry: mocap if its clips loaded, otherwise the procedural IK version.
+        function extraTidy(gltf, g, idx, ctx, holder) {
+            const ik = extraTidyIK(gltf, g, idx, ctx, holder);
+            if (!ik) return null;
+            mocapLoad();
+            let mc = null, mcTried = false, failed = false;
+            return (dt) => {
+                if (MOCAP.state === 'ready' && !failed) {
+                    if (!mcTried) { mcTried = true; try { mc = extraMocapChar(gltf, g, idx, ctx, holder); } catch (e) { console.warn('[mocap] setup failed', e); } }
+                    if (mc) { try { mc(dt); return; } catch (e) { console.warn('[mocap] tick failed, falling back', e); failed = true; mc = null; } }
+                }
+                ik(dt);
+            };
+        }
+
         function extraBuild(mode, spot, yaw, spawn, hold, room, chars) {
             if (hold) { fvUnregister(hold); const i = environmentObjects.indexOf(hold); if (i >= 0) environmentObjects.splice(i, 1); scene.remove(hold); }
             const holder = new THREE.Group();
@@ -2963,7 +3612,7 @@
                 const p = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ visible: false }));
                 p.position.set(cx, cy, cz); p.visible = false; holder.add(p); proxies.push(p);
             };
-            let roomOk = false;
+            let roomOk = false, tidyCtx = null;
             if (room && spot) {
                 extraMaterials(room.scene);
                 extraOpenDoor(room.scene);
@@ -2978,6 +3627,7 @@
                     addProxy(ct.x, ct.y, ct.z, Math.max(sz.x, 0.02), Math.max(sz.y, 0.02), Math.max(sz.z, 0.02));
                 });
                 roomOk = true;
+                try { tidyCtx = extraTidyContext(room.scene); } catch (err) { console.warn('Tidy setup failed', err); }
             }
             const free = [];   // characters that have no room to stand in
             chars.forEach((gltf, i) => {
@@ -2985,6 +3635,8 @@
                 const cfg = EXTRAS.chars[i];
                 extraMaterials(gltf.scene);
                 const g = extraFitCharacter(gltf.scene, cfg.height);
+                try { extraAnimate(gltf, g, i); } catch (err) { console.warn('Idle animation skipped', err); }
+                if (roomOk && tidyCtx && !gltf._clip) { try { const fn = extraTidy(gltf, g, i, tidyCtx, holder); if (fn) EXTRA_ANIMS.push({ tidy: fn }); } catch (err) { console.warn('Tidy animation skipped', err); } }
                 if (roomOk) {
                     g.position.set(cfg.at[0], 0, cfg.at[1]);
                     g.rotation.y = Math.atan2(EXTRAS.door[0] - cfg.at[0], EXTRAS.door[1] - cfg.at[1]);   // face the doorway
@@ -3945,6 +4597,7 @@
                     this.updateDeath(dt);
                     return;
                 }
+                if (this.ride) return;
                 if (this.vehicle) { this.updateDriving(dt); return; }
                 this.boardCooldown -= dt;
                 this.dodgeCd = Math.max(0, (this.dodgeCd || 0) - dt);
@@ -4169,10 +4822,14 @@
                 if (v.driver) v.driver.visible = true;
                 this.drv = { speed: 0, steerAng: 0, yawRate: 0, lastSpeed: 0, np: 0, lean: 0, think: 0, goal: null, rev: 0, revSteer: 1,
                              stuck: 0, bail: 0, noRoad: 0, hitCd: 0, age: 0, rammed: false, exitWait: 1.4 };
+                const r = rideStart(v, this.position, true, () => { this.ride = null; if (v.driver && this.vehicle === v) v.driver.visible = true; });
+                if (r) { this.ride = r; if (v.driver) v.driver.visible = false; }
             }
 
             exitCar(dead) {
-                const v = this.vehicle; if (!v) return;
+                const v = this.vehicle;
+                if (this.ride) { const r = this.ride; r.done = null; rideEnd(r); this.ride = null; if (!v) this.mesh.visible = true; }
+                if (!v) return;
                 this.vehicle = null; v.enemy = null; v.proxy.userData.enemyRef = undefined;
                 v.g.updateMatrixWorld(true);
                 if (FAVELA.active) fvRegister(v.proxy, false); else environmentObjects.push(v.proxy);
@@ -4185,6 +4842,13 @@
                 this.mesh.visible = true;
                 this.boardCooldown = dead ? 0 : 30;   // after getting out he fights on foot for a while
                 this.carTarget = null; this.drv = null;
+                if (!dead) {
+                    const r = rideStart(v, s, false, () => {
+                        this.ride = null; this.mesh.visible = true;
+                        const p = rideSeat(v).door; this.position.set(p.x, p.y + 1, p.z); this.mesh.position.set(p.x, p.y + 0.96, p.z);
+                    });
+                    if (r) { this.ride = r; this.mesh.visible = false; }
+                }
             }
 
             updateDriving(dt) {
@@ -4264,7 +4928,7 @@
             // Kick off the "fall down and lie on the ground" death sequence
             // instead of instantly vanishing.
             die() {
-                if (this.vehicle) this.exitCar(true);   // the driver is thrown out of the car
+                if (this.vehicle || this.ride) this.exitCar(true);   // the driver is thrown out of the car
                 this.isDying = true;
                 this.deathElapsed = 0;
                 this.deathStandY = this.position.y - 0.04;
@@ -4765,7 +5429,7 @@
         function nearestVehicle() {
             let best = null, bd = 3;
             for (const v of vehicles) {
-                if (v.enemy || Math.abs(player.position.y - v.g.position.y) > 3) continue;
+                if (v.enemy || v.reserved || Math.abs(player.position.y - v.g.position.y) > 3) continue;
                 const d = vehDistance(v, player.position);
                 if (d < bd) { bd = d; best = v; }
             }
@@ -4787,6 +5451,148 @@
         function stopEngine() {
             try { if (engOsc) engOsc.stop(); } catch (err) {}
             engOsc = null; engGain = null;
+        }
+
+        // ===== Car entering / exiting with Mixamo clips: Stand_To_Sit, Sitting, Sit_To_Stand (.fbx next to index.html) =====
+        const RIDE = { clips: null, loading: false, list: [], player: null };
+        function rideLoad() {
+            if (RIDE.loading || !enemyModelTemplate) return;
+            RIDE.loading = true;
+            Promise.all(['Stand_To_Sit', 'Sitting', 'Sit_To_Stand'].map(n => fetchGlb(n + '.fbx').then(b => new THREE.FBXLoader().parse(b, '').animations.slice().sort((a, c) => c.tracks.length - a.tracks.length)[0])))
+                .then(([sit, idle, stand]) => {
+                    const names = {}, strip = n => n.replace(/^mixamorig\d*:?/, '');
+                    let hips = null;
+                    enemyModelTemplate.traverse(o => { if (o.isBone) { names[strip(o.name)] = o.name; if (/Hips$/.test(o.name)) hips = o; } });
+                    const h0 = sit.tracks.find(t => /Hips\.position$/.test(t.name)), k = hips && h0 ? hips.position.y / h0.values[1] : 1;
+                    [sit, idle, stand].forEach(c => {
+                        c.tracks = c.tracks.filter(t => /\.quaternion$|Hips\.position$/.test(t.name));
+                        c.tracks.forEach(t => {
+                            const [bone, prop] = t.name.split('.'), n = names[strip(bone)];
+                            if (n) t.name = n + '.' + prop;
+                            if (prop === 'position') for (let i = 0; i < t.values.length; i++) t.values[i] *= k;
+                        });
+                    });
+                    RIDE.clips = { sit, idle, stand, run: enemyPack.clips.run };
+                })
+                .catch(err => console.warn('Car clips not loaded, entering stays instant:', err));
+        }
+        function rideSeat(v) {
+            v.g.updateMatrixWorld(true);
+            const f = vehFwd(v, new THREE.Vector3()).clone().setY(0).normalize(), left = new THREE.Vector3(f.z, 0, -f.x);
+            const seat = v.key === 'cadillac' ? v.root.localToWorld(new THREE.Vector3(0.36, 0, -0.06)) : v.g.position.clone().addScaledVector(left, 0.4);
+            const side = left.multiplyScalar(seat.clone().sub(v.g.position).dot(left) < 0 ? -1 : 1);
+            const off = seat.clone().sub(v.g.position).dot(side);
+            const door = seat.clone().addScaledVector(side, v.hw - off + 0.45);
+            const panel = v.root.getObjectByName('BodyDoorLColor1');   // car with a real driver's door
+            if (panel) {
+                seat.copy(v.root.localToWorld(new THREE.Vector3(0.42, 0, -0.27)));
+                door.copy(seat).addScaledVector(side, v.hw - 0.42 + 0.45);
+            }
+            seat.y = door.y = v.g.position.y;
+            return { f, side, seat, door, panel };
+        }
+        // entering: walk -> sit down (back to the seat) -> swing legs in.  exiting: swing out -> stand up.
+        function rideStart(v, from, entering, done, firstPerson) {
+            if (!RIDE.clips) return null;
+            const P = rideSeat(v), model = THREE.SkeletonUtils.clone(enemyModelTemplate), root = new THREE.Group();
+            model.scale.setScalar(enemyPack.scale); model.position.y = enemyPack.offsetY;
+            model.traverse(o => { if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; } });
+            root.add(model); scene.add(root);
+            let hips = null, head = null;
+            model.traverse(o => { if (o.isBone) { if (/Hips$/.test(o.name)) hips = o; if (/Head$/.test(o.name)) head = o; } });
+            if (firstPerson && head) head.scale.setScalar(0.001);
+            const out = Math.atan2(P.side.x, P.side.z), fwd = Math.atan2(P.f.x, P.f.z);
+            const edge = P.seat.clone().lerp(P.door, 0.5), steps = [];
+            if (entering) {
+                let at = from.clone().setY(P.seat.y);
+                const rel = at.clone().sub(v.g.position), pts = [P.door];
+                if (rel.dot(P.side) < v.hw) {   // other side of the car: go round the nearer end
+                    const end = (rel.dot(P.f) < 0 ? -1 : 1) * (v.hl + 0.7);
+                    const corner = k => v.g.position.clone().addScaledVector(P.f, end).addScaledVector(P.side, k * (v.hw + 0.6)).setY(P.seat.y);
+                    pts.unshift(corner(-1), corner(1));
+                }
+                pts.forEach(p => { const d = p.clone().sub(at); steps.push({ clip: 'run', t: Math.max(0.05, d.length() / 2.2), a: at, b: p, ya: Math.atan2(d.x, d.z), speed: 0.6, loop: true }); at = p; });
+                steps.push({ clip: 'sit', t: 1.5, a: P.door, b: edge, ya: out });
+                steps.push({ clip: 'idle', t: 0.8, a: edge, b: P.seat, ya: out, yb: fwd, loop: true, low: [0, 1] });
+            } else {
+                steps.push({ clip: 'idle', t: 0.8, a: P.seat, b: edge, ya: fwd, yb: out, loop: true, low: [1, 0] });
+                steps.push({ clip: 'stand', t: 1.5, a: edge, b: P.door, ya: out });
+            }
+            if (entering) { steps[steps.length - 3].door = [0, 1]; steps[steps.length - 2].door = [1, 1]; steps[steps.length - 1].door = [1, 0]; }
+            else { steps[0].door = [0, 1]; steps[1].door = [1, 0]; }
+            const r = { panel: P.panel, v, root, hips, head, steps, i: 0, t: 0, mixer: new THREE.AnimationMixer(model), cur: null, done, firstPerson };
+            RIDE.list.push(r); v.reserved = true; rideStep(r, 0);
+            return r;
+        }
+        function rideStep(r, dt) {
+            const s = r.steps[r.i], clip = RIDE.clips[s.clip];
+            if (r.cur !== s) {
+                const a = r.mixer.clipAction(clip);
+                if (!r.cur || r.cur.clip !== s.clip) {
+                    r.mixer.stopAllAction(); a.reset();
+                    a.setLoop(s.loop ? THREE.LoopRepeat : THREE.LoopOnce); a.clampWhenFinished = true;
+                    a.timeScale = s.loop ? (s.speed || 1) : clip.duration / s.t; a.play();
+                }
+                r.cur = s;
+            }
+            r.mixer.update(dt); r.t += dt;
+            const u = Math.min(1, r.t / s.t), e = s.loop && s.clip === 'run' ? u : u * u * (3 - 2 * u);
+            const x = s.a.x + (s.b.x - s.a.x) * e, z = s.a.z + (s.b.z - s.a.z) * e;
+            const yaw = s.yb === undefined ? s.ya : s.ya + Math.atan2(Math.sin(s.yb - s.ya), Math.cos(s.yb - s.ya)) * e;
+            r.yaw = yaw; r.root.rotation.y = yaw; r.root.position.set(x, s.a.y + 1, z); r.root.updateMatrixWorld(true);
+            const h = r.hips.getWorldPosition(new THREE.Vector3());
+            r.root.position.x += x - h.x; r.root.position.z += z - h.z;
+            if (s.low) r.root.position.y += (s.a.y + 0.48 - h.y) * (s.low[0] + (s.low[1] - s.low[0]) * e);
+            r.root.updateMatrixWorld(true);
+            if (r.panel && s.door) {   // hinge is at the front edge; negative swings the left door outwards
+                const k = s.clip === 'stand' ? Math.max(0, (u - 0.6) / 0.4) : u;
+                r.panel.rotation.z = -1.15 * (s.door[0] + (s.door[1] - s.door[0]) * k);
+            }
+            if (u >= 1) { r.i++; r.t = 0; }
+        }
+        function rideEnd(r, finished) {
+            const i = RIDE.list.indexOf(r); if (i < 0) return;
+            RIDE.list.splice(i, 1); scene.remove(r.root); if (r.panel) r.panel.rotation.z = 0; r.v.reserved = false;
+            if (r.done) r.done(finished);
+        }
+        // cars are solid to enemies on foot and your moving car kills them
+        function keepOutOfCars() {
+            for (const e of enemies.slice()) {
+                if (e.isDying || e.vehicle || e.ride) continue;
+                for (const v of vehicles) {
+                    if (Math.abs(e.position.y - v.g.position.y) > 3) continue;
+                    const th = v.g.rotation.y, c = Math.cos(th), sn = Math.sin(th);
+                    const dx = e.position.x - v.g.position.x, dz = e.position.z - v.g.position.z;
+                    let lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+                    const hx = (v.longAxis === 'x' ? v.hl : v.hw) + 0.35, hz = (v.longAxis === 'x' ? v.hw : v.hl) + 0.35;
+                    if (Math.abs(lx) >= hx || Math.abs(lz) >= hz) continue;
+                    if (drive && drive.v === v && Math.abs(drive.speed) > 0.08) {   // run over: same scoring as a shot kill
+                        particleSystem.createBloodSplatter(e.position.clone());
+                        e.health = 0; e.die();
+                        enemies.splice(enemies.indexOf(e), 1); corpses.push(e);
+                        player.kills++; player.score += 100; updateScore();
+                        break;
+                    }
+                    if (hx - Math.abs(lx) < hz - Math.abs(lz)) lx = lx < 0 ? -hx : hx; else lz = lz < 0 ? -hz : hz;
+                    e.position.x = v.g.position.x + lx * c + lz * sn; e.position.z = v.g.position.z - lx * sn + lz * c;
+                    e.mesh.position.x = e.position.x; e.mesh.position.z = e.position.z;
+                }
+            }
+        }
+        function rideTick(dt) {
+            keepOutOfCars();
+            rideLoad();
+            for (const r of RIDE.list.slice()) {
+                rideStep(r, dt);
+                if (r.firstPerson) {
+                    if (!player.isAlive) { rideEnd(r, false); continue; }
+                    player.position.copy(r.hold);
+                    r.head.getWorldPosition(camera.position);
+                    camera.position.y += 0.08; camera.position.x += Math.sin(r.yaw) * 0.08; camera.position.z += Math.cos(r.yaw) * 0.08;
+                    camera.rotation.order = 'YXZ'; camera.rotation.set(-0.25, r.yaw + Math.PI, 0);
+                }
+                if (r.i >= r.steps.length) rideEnd(r, true);
+            }
         }
 
         function enterVehicle(v) {
@@ -4852,9 +5658,24 @@
 
         function toggleVehicle() {
             if (!player.isAlive || !FAVELA.ready) return;
-            if (drive) { exitVehicle(); return; }
+            if (RIDE.player) return;
+            const release = () => { RIDE.player = null; weaponModel.visible = true; };
+            const begin = (v, entering, done) => {
+                const r = rideStart(v, player.position, entering, ok => { release(); done(ok); }, true);
+                if (r) { r.hold = player.position.clone(); RIDE.player = r; isFiring = false; onFireStop(); weaponModel.visible = false; }
+                return r;
+            };
+            if (drive) {
+                const v = drive.v;
+                exitVehicle();
+                const P = rideSeat(v), spot = P.door.clone();
+                try { pushOutOfScenery(spot, 0.4); } catch (err) {}
+                const y = player.position.y;
+                begin(v, false, () => player.position.set(spot.x, y, spot.z));
+                return;
+            }
             const v = nearestVehicle();
-            if (v) enterVehicle(v);
+            if (v && !begin(v, true, ok => { if (ok) enterVehicle(v); })) enterVehicle(v);
         }
         function setCockpit(on) {
             if (!drive || !drive.v.driver) return;
@@ -5038,7 +5859,7 @@
         // =====================================================================
         const aiF = new THREE.Vector3(), aiP = new THREE.Vector3();
         const aiWrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-        function vehFree(v) { return !!v && !v.enemy && v.key !== 'tank' && !(drive && drive.v === v); }
+        function vehFree(v) { return !!v && !v.enemy && !v.reserved && v.key !== 'tank' && !(drive && drive.v === v); }
         function vehFindFreeNear(x, z, maxD) {
             let best = null, bd = maxD;
             for (const v of vehicles) {
@@ -5222,7 +6043,7 @@
             drive.engineOff = !drive.engineOff; $('dh-key').classList.toggle('on', drive.engineOff);
             if (drive.engineOff) stopEngine(); else startEngine();
         });
-        $('dh-exit').addEventListener('pointerdown', (e) => { e.preventDefault(); if (drive) exitVehicle(); });
+        $('dh-exit').addEventListener('pointerdown', (e) => { e.preventDefault(); if (drive) toggleVehicle(); });
         $('dh-cam').addEventListener('pointerdown', (e) => { e.preventDefault(); toggleCockpit(); });
         $('dh-retry').addEventListener('pointerdown', (e) => { e.preventDefault(); flipForward(); });
         $('dh-shift').addEventListener('pointerdown', (e) => {
@@ -5879,7 +6700,11 @@
 
         function animate() {
             requestAnimationFrame(animate);
-            if (!paused) { update(); updateAmmoPickups(); }
+            if (!paused) {
+                update(); updateAmmoPickups();
+                const n = performance.now(); rideTick(Math.min(0.05, (n - (RIDE.last || n)) / 1000)); RIDE.last = n;
+            } else RIDE.last = 0;
+            try { const _n = performance.now(); extraTick(Math.min(0.05, (_n - (window._extraLast || _n)) / 1000 || 1 / 60)); window._extraLast = _n; } catch (e) {}
             renderMirror();
             renderer.render(scene, camera);
         }
