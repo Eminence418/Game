@@ -6862,11 +6862,56 @@
             try { enemies.forEach(e => { if (e && e.handBone && e.equip && Math.random() < 0.75) e.equip(pickEnemyGun()); }); } catch (err) { console.warn('re-arm skipped:', err); }
         }
 
+        // ===== Full-body view: the VIEW button (or V) switches between first person and a camera behind your character =====
+        const BODY = { on: false, shown: false, root: null, mixer: null, idle: null, run: null, last: new THREE.Vector3() };
+        function bodyMake() {
+            if (BODY.root || !enemyModelTemplate) return !!BODY.root;
+            const model = THREE.SkeletonUtils.clone(enemyModelTemplate);
+            model.scale.setScalar(enemyPack.scale); model.position.y = enemyPack.offsetY;
+            model.traverse(o => { if (o.isMesh) { o.frustumCulled = false; o.raycast = function () {}; } });
+            BODY.root = new THREE.Group(); BODY.root.add(model); scene.add(BODY.root);
+            BODY.mixer = new THREE.AnimationMixer(model);
+            const c = enemyPack.clips;
+            BODY.run = BODY.mixer.clipAction(c.run); BODY.idle = BODY.mixer.clipAction(c.idle || c.aim || c.fire || c.run);
+            return true;
+        }
+        function bodyTick(dt) {
+            const show = BODY.on && !drive && !RIDE.player && player.isAlive && bodyMake();
+            if (!show) {
+                if (BODY.shown) { BODY.shown = false; BODY.root.visible = false; if (!drive) weaponModel.visible = true; }
+                return;
+            }
+            const p = player.position, f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const flat = f.clone().setY(0).normalize(), right = new THREE.Vector3(-flat.z, 0, flat.x);
+            BODY.shown = true; BODY.root.visible = true; weaponModel.visible = false;
+            BODY.root.position.set(p.x, p.y + 1, p.z); BODY.root.rotation.y = Math.atan2(flat.x, flat.z);
+            const moving = dt > 0 && Math.hypot(p.x - BODY.last.x, p.z - BODY.last.z) / dt > 0.3;
+            BODY.last.copy(p);
+            const next = moving ? BODY.run : BODY.idle;
+            if (BODY.cur !== next) { if (BODY.cur) BODY.cur.stop(); next.reset().play(); BODY.cur = next; }
+            BODY.mixer.update(dt);
+            // camera behind the right shoulder, pulled in when a wall is in the way
+            const head = new THREE.Vector3(p.x, p.y + 1.6, p.z);
+            const to = head.clone().addScaledVector(f, -3).addScaledVector(right, 0.6).add(new THREE.Vector3(0, 0.3, 0));
+            const d = to.clone().sub(head), len = d.length();
+            losRay.set(head, d.normalize()); losRay.near = 0; losRay.far = len;
+            const hit = losRay.intersectObjects(environmentObjects, true)[0];
+            camera.position.copy(head).addScaledVector(d, hit ? Math.max(0.3, hit.distance - 0.2) : len);
+        }
+        const viewBtn = document.createElement('button');
+        viewBtn.textContent = '👤 VIEW';
+        viewBtn.style.cssText = 'position:fixed;left:calc(50% - 45px);top:8px;z-index:1000;padding:8px 14px;border-radius:20px;border:2px solid #fff;background:rgba(0,0,0,0.55);color:#fff;font:bold 13px sans-serif;touch-action:manipulation';
+        const flipView = e => { e.preventDefault(); e.stopPropagation(); BODY.on = !BODY.on; };
+        viewBtn.addEventListener('touchstart', flipView, { passive: false });
+        viewBtn.addEventListener('mousedown', flipView);
+        document.addEventListener('keydown', e => { if (e.code === 'KeyV' && !e.repeat) BODY.on = !BODY.on; });
+        document.body.appendChild(viewBtn);
+
         function animate() {
             requestAnimationFrame(animate);
             if (!paused) {
                 update(); updateAmmoPickups();
-                const n = performance.now(); rideTick(Math.min(0.05, (n - (RIDE.last || n)) / 1000)); RIDE.last = n;
+                const n = performance.now(); const step = Math.min(0.05, (n - (RIDE.last || n)) / 1000); rideTick(step); bodyTick(step); RIDE.last = n;
             } else RIDE.last = 0;
             try { const _n = performance.now(); extraTick(Math.min(0.05, (_n - (window._extraLast || _n)) / 1000 || 1 / 60)); window._extraLast = _n; } catch (e) {}
             renderMirror();
