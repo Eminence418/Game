@@ -2146,7 +2146,9 @@
         // The big models are separate files (a single HTML this size is too big to handle). Put them next to
         // this page, or change ASSET_BASE to wherever you host them (e.g. a Supabase storage public URL ending in /).
         const ASSET_BASE = './';
-        const fetchGlb = (name) => fetch(ASSET_BASE + name).then(r => { if (!r.ok) throw new Error(name + ' HTTP ' + r.status); return r.arrayBuffer(); });
+        const fetchRaw = (name) => fetch(ASSET_BASE + name).then(r => { if (!r.ok) throw new Error(name + ' HTTP ' + r.status); return r.arrayBuffer(); });
+        // .fbx clips may be saved with spaces ("Picking Up.fbx") instead of underscores
+        const fetchGlb = (name) => fetchRaw(name).catch(err => { if (!/\.fbx$/i.test(name) || name.indexOf('_') < 0) throw err; return fetchRaw(name.replace(/_/g, ' ')); });
         const FAVELA = {
             ready: false, active: false,
             scale: 1, spawnModel: { x: 0, z: 0 }, street: /street|side_walk/i,
@@ -3314,8 +3316,8 @@
         // Put Catwalk_Walk_Turn_180_Tight.fbx, Picking_Up_Object.fbx and Picking_Up.fbx next to index.html.
         // =====================================================================================================
         const MOCAP = { state: 'new', clips: {} };
-        const MOCAP_FILES = { walk: 'Catwalk_Walk_Turn_180_Tight.fbx', pickHigh: 'Picking_Up_Object.fbx', pickLow: 'Picking_Up.fbx', idle: 'Idle.fbx', turn: 'Turning.fbx' };
-        const MOCAP_OPTIONAL = ['idle', 'turn'];
+        const MOCAP_FILES = { walk: 'Catwalk_Walk_Turn_180_Tight.fbx', pickHigh: 'Picking_Up_Object.fbx', pickLow: 'Picking_Up.fbx', idle: 'Idle.fbx', turn: 'Right_Turn.fbx' };
+        const MOCAP_OPTIONAL = ['idle', 'turn', 'pickHigh'];
         const MOCAP_INFO = { walk: { t0: 2.4, T: 1.2 }, pickHigh: { grab: 1.45, cut: 3.4 }, pickLow: { grab: 2.4, cut: 6.3 } };
         function mocapPrep(root) {
             const clip = root.animations.slice().sort((a, b) => b.tracks.length - a.tracks.length)[0];
@@ -3355,7 +3357,7 @@
             if (MOCAP.state !== 'new') return;
             MOCAP.state = 'loading';
             Promise.all(Object.keys(MOCAP_FILES).map(k => fetchGlb(MOCAP_FILES[k]).then(buf => [k, mocapPrep(new THREE.FBXLoader().parse(buf, ''))]).catch(err => { if (MOCAP_OPTIONAL.includes(k)) { console.warn('[mocap] optional clip missing:', MOCAP_FILES[k]); return [k, null]; } throw err; })))
-                .then(list => { list.forEach(([k, v]) => { if (v) MOCAP.clips[k] = v; }); MOCAP.state = 'ready'; console.log('[mocap] clips ready'); })
+                .then(list => { list.forEach(([k, v]) => { if (v) MOCAP.clips[k] = v; }); if (!MOCAP.clips.pickHigh) { MOCAP.clips.pickHigh = MOCAP.clips.pickLow; MOCAP_INFO.pickHigh = MOCAP_INFO.pickLow; } MOCAP.state = 'ready'; console.log('[mocap] clips ready'); })
                 .catch(err => { MOCAP.state = 'failed'; console.warn('[mocap] clips not loaded, using procedural motion. Put the 3 .fbx animation files next to index.html:', err); });
         }
 
