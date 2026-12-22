@@ -5590,13 +5590,13 @@
         // entering: walk -> sit down (back to the seat) -> swing legs in.  exiting: swing out -> stand up.
         function rideStart(v, from, entering, done, firstPerson) {
             if (!RIDE.clips) return null;
-            const P = rideSeat(v), model = THREE.SkeletonUtils.clone(enemyModelTemplate), root = new THREE.Group();
-            model.scale.setScalar(enemyPack.scale); model.position.y = enemyPack.offsetY;
+            const mine = firstPerson && playerChar;   // your own soldier gets in, not the default one
+            const P = rideSeat(v), model = THREE.SkeletonUtils.clone(mine ? mine.model : enemyModelTemplate), root = new THREE.Group();
+            model.scale.setScalar(mine ? mine.scale : enemyPack.scale); model.position.y = enemyPack.offsetY;
             model.traverse(o => { if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; } });
             root.add(model); scene.add(root);
             let hips = null, head = null;
             model.traverse(o => { if (o.isBone) { if (/Hips$/.test(o.name)) hips = o; if (/Head$/.test(o.name)) head = o; } });
-            if (firstPerson && head) head.scale.setScalar(0.001);
             const out = Math.atan2(P.side.x, P.side.z), fwd = Math.atan2(P.f.x, P.f.z);
             const edge = P.seat.clone().lerp(P.door, 0.5), steps = [];
             if (entering) {
@@ -5617,6 +5617,19 @@
             if (entering) { steps[steps.length - 3].door = [0, 1]; steps[steps.length - 2].door = [1, 1]; steps[steps.length - 1].door = [1, 0]; }
             else { steps[0].door = [0, 1]; steps[1].door = [1, 0]; }
             const r = { panel: P.panel, v, root, hips, head, steps, i: 0, t: 0, mixer: new THREE.AnimationMixer(model), cur: null, done, firstPerson };
+            if (mine) {   // rename the car animations to this model's bones
+                const bones = {};
+                model.traverse(o => { if (o.isBone) bones[o.name.replace(/^mixamorig\d*:?/, '')] = o.name; });
+                r.clips = {};
+                for (const n in RIDE.clips) {
+                    const c = RIDE.clips[n].clone();
+                    c.tracks.forEach(t => {
+                        const dot = t.name.lastIndexOf('.'), bone = t.name.slice(0, dot).replace(/^mixamorig\d*:?/, '');
+                        if (bones[bone]) t.name = bones[bone] + t.name.slice(dot);
+                    });
+                    r.clips[n] = c;
+                }
+            }
             RIDE.list.push(r); v.reserved = true; rideStep(r, 0);
             return r;
         }
@@ -5625,7 +5638,7 @@
         // Your own character (Mixamo FBX), split into parts under 100 MB for GitHub. Enemies keep theirs.
         function loadPlayerChar() {
             playerCharAsked = true;
-            Promise.all(['aa', 'ab', 'ac'].map(p => fetchRaw('player.fbx.' + p))).then(parts => new Blob(parts).arrayBuffer()).then(buf => {
+            Promise.all(['aa', 'ab', 'ac'].map(p => fetch(ASSET_BASE + 'player.fbx.' + p).then(r => { if (!r.ok) throw new Error('player.fbx.' + p + ' HTTP ' + r.status); return r.arrayBuffer(); }))).then(parts => new Blob(parts).arrayBuffer()).then(buf => {
                 const model = new THREE.FBXLoader().parse(buf, ASSET_BASE);
                 const height = o => new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()).y;
                 const scale = enemyPack.scale * height(enemyModelTemplate) / height(model);
@@ -5702,7 +5715,7 @@
         }
 
         function rideStep(r, dt) {
-            const s = r.steps[r.i], clip = RIDE.clips[s.clip];
+            const s = r.steps[r.i], clip = (r.clips || RIDE.clips)[s.clip];
             if (r.cur !== s) {
                 const a = r.mixer.clipAction(clip);
                 if (!r.cur || r.cur.clip !== s.clip) {
@@ -5764,9 +5777,11 @@
                 if (r.firstPerson) {
                     if (!player.isAlive) { rideEnd(r, false); continue; }
                     player.position.copy(r.hold);
-                    r.head.getWorldPosition(camera.position);
-                    camera.position.y += 0.08; camera.position.x += Math.sin(r.yaw) * 0.08; camera.position.z += Math.cos(r.yaw) * 0.08;
-                    camera.rotation.order = 'YXZ'; camera.rotation.set(-0.25, r.yaw + Math.PI, 0);
+                    // watch the whole get-in / get-out animation from outside the door, slightly behind
+                    const P = rideSeat(r.v), at = r.root.position;
+                    camera.position.copy(at).addScaledVector(P.side, 3.2).addScaledVector(P.f, -1.6);
+                    camera.position.y = at.y + 1.1;
+                    camera.lookAt(at.x, at.y, at.z);
                 }
                 if (r.i >= r.steps.length) rideEnd(r, true);
             }
@@ -6345,7 +6360,7 @@
                 camera.rotation.x = player.pitch;
                 thirdPersonCamera();
             }
-            weaponGroup.visible = false;
+            weaponModel.visible = false;   // third person: no first-person gun
             updateDriveUI();
             updatePlayerBody();
 
