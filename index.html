@@ -2216,8 +2216,9 @@
         }
         function favelaPlayerGround(px, pz) {
             const p = player.position;
-            const g = favelaGroundAt(p.x, p.z, p.y + 0.7, 8);
-            if (g === null || g - p.y > 0.6) { p.x = px; p.z = pz; return; }
+            const climb = FAVELA.city ? 0.9 : 0.6;   // taller steps and door sills
+            const g = favelaGroundAt(p.x, p.z, p.y + climb + 0.05, 8);
+            if (g === null || g - p.y > climb) { p.x = px; p.z = pz; return; }
             p.y = g >= p.y ? g : Math.max(g, p.y - 0.4);
         }
         function favelaEnemyGround(en, px, pz) {
@@ -2233,8 +2234,9 @@
             if (fvMatCache.has(m)) return fvMatCache.get(m);
             const cut = !!m.transparent || m.alphaTest > 0;
             if (m.map) { m.map.encoding = THREE.LinearEncoding; m.map.anisotropy = 1; m.map.needsUpdate = true; }
-            const n = new THREE.MeshLambertMaterial({
-                map: m.map || null, color: m.map ? 0xffffff : (m.color || 0xcccccc),
+            // City: unlit, so the game's strong lights cannot wash the textures out to white
+            const n = new (FAVELA.city ? THREE.MeshBasicMaterial : THREE.MeshLambertMaterial)({
+                map: m.map || null, color: m.map ? 0xffffff : (FAVELA.city && m.color ? m.color.clone().multiplyScalar(0.75) : (m.color || 0xcccccc)),
                 side: THREE.DoubleSide, alphaTest: cut ? 0.45 : 0, transparent: false
             });
             n.name = m.name || ''; n.userData.cut = cut;
@@ -2249,7 +2251,7 @@
                 const m = Array.isArray(o.material) ? o.material[0] : o.material;
                 o.userData.street = FAVELA.street.test(m.name);
                 if (m.userData.cut && !m.map) o.visible = false;
-                if (!m.userData.cut && onSolid) onSolid(o);
+                if (!m.userData.cut && onSolid && !(FAVELA.city && /door/i.test(o.name + ' ' + m.name))) onSolid(o);
                 if (o.geometry && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
             });
         }
@@ -3750,6 +3752,7 @@
 
         function startModelMap(key, note) {
             const cfg = MAPS[key];
+            FAVELA.city = !!cfg.city;
             // remove the procedural arena (keep lights and the camera with the weapon)
             scene.children.slice().forEach(o => { if (!o.isLight && o !== camera) scene.remove(o); });
             environmentObjects.length = 0; enterableBuildings.length = 0; navNodes.length = 0; navDoorLinks.length = 0; vehicles.length = 0;
@@ -5617,6 +5620,87 @@
             RIDE.list.push(r); v.reserved = true; rideStep(r, 0);
             return r;
         }
+// Your own body, seen from behind
+        let playerBody = null, playerChar = null, playerCharAsked = false;
+        // Your own character (Mixamo FBX), split into parts under 100 MB for GitHub. Enemies keep theirs.
+        function loadPlayerChar() {
+            playerCharAsked = true;
+            Promise.all(['aa', 'ab', 'ac'].map(p => fetchRaw('player.fbx.' + p))).then(parts => new Blob(parts).arrayBuffer()).then(buf => {
+                const model = new THREE.FBXLoader().parse(buf, ASSET_BASE);
+                const height = o => new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()).y;
+                const scale = enemyPack.scale * height(enemyModelTemplate) / height(model);
+                model.traverse(o => {
+                    if (!o.isMesh) return;
+                    const basic = m => new THREE.MeshBasicMaterial({ map: m.map, color: m.map ? 0xffffff : m.color, skinning: true, alphaTest: m.transparent ? 0.45 : 0 });
+                    o.material = Array.isArray(o.material) ? o.material.map(basic) : basic(o.material);
+                });
+                // point the existing animations at this model's bone names (mixamorig, mixamorig1, ...)
+                const bones = {};
+                model.traverse(o => { if (o.isBone) bones[o.name.replace(/^mixamorig\d*:?/, '')] = o.name; });
+                const clips = {};
+                ['idle', 'run'].forEach(n => {
+                    const c = enemyPack.clips[n].clone();
+                    c.tracks.forEach(t => {
+                        const dot = t.name.lastIndexOf('.'), bone = t.name.slice(0, dot).replace(/^mixamorig\d*:?/, '');
+                        if (bones[bone]) t.name = bones[bone] + t.name.slice(dot);
+                    });
+                    clips[n] = c;
+                });
+                playerChar = { model, scale, clips };
+                if (playerBody) { scene.remove(playerBody.root); playerBody = null; }
+            }).catch(err => console.warn('Own player model not loaded, keeping the default', err));
+        }
+        const tpRay = new THREE.Raycaster(), tpBack = new THREE.Vector3();
+        // Camera behind and over the right shoulder; it moves in when a wall is in the way
+        function thirdPersonCamera() {
+            const pivot = camera.position;   // already at the player's eyes
+            pivot.y += 0.15;
+            pivot.x += Math.cos(player.yaw) * 0.4; pivot.z -= Math.sin(player.yaw) * 0.4;
+            tpBack.set(0, 0, 1).applyEuler(camera.rotation);
+            let dist = 2.6;
+            tpRay.set(pivot, tpBack); tpRay.near = 0; tpRay.far = dist;
+            try {
+                const hit = tpRay.intersectObjects(FAVELA.active ? fvList(pivot.x, pivot.z) : environmentObjects, !FAVELA.active)[0];
+                if (hit) dist = Math.max(0.3, hit.distance - 0.2);
+            } catch (err) {}
+            pivot.addScaledVector(tpBack, dist);
+            pivot.y = Math.max(pivot.y, player.position.y + 0.3);
+        }
+        function updatePlayerBody() {
+            if (!enemyModelTemplate || !enemyPack) return;
+            if (!playerCharAsked) loadPlayerChar();
+            if (!playerBody) {
+                const src = playerChar || { model: enemyModelTemplate, scale: enemyPack.scale, clips: enemyPack.clips };
+                const model = THREE.SkeletonUtils.clone(src.model), root = new THREE.Group();
+                model.scale.setScalar(src.scale); model.position.y = enemyPack.offsetY;
+                model.traverse(o => {
+                    if (o.isMesh) o.frustumCulled = false;
+                });
+                root.add(model);
+                const hand = findBone(model, /RightHand$/);
+                if (hand && enemyPack.mount) {   // rifle in your right hand
+                    const gun = createEnemyRifle().gun;
+                    gun.position.copy(enemyPack.mount.pos); gun.quaternion.copy(enemyPack.mount.quat); gun.scale.setScalar(enemyPack.mount.scale);
+                    hand.add(gun);
+                }
+                const mixer = new THREE.AnimationMixer(model);
+                const idle = mixer.clipAction(src.clips.idle), run = mixer.clipAction(src.clips.run);
+                idle.play(); run.play(); run.weight = 0;
+                playerBody = { root, mixer, idle, run, last: player.position.clone(), time: performance.now(), move: 0 };
+            }
+            const b = playerBody, now = performance.now(), dt = Math.min(0.05, (now - b.time) / 1000);
+            b.time = now;
+            if (b.root.parent !== scene) scene.add(b.root);   // map loading clears the scene
+            b.root.visible = player.isAlive && !drive && !RIDE.list.some(r => r.firstPerson);
+            const moving = Math.hypot(player.position.x - b.last.x, player.position.z - b.last.z) > 0.01;
+            b.last.copy(player.position);
+            b.move += ((moving ? 1 : 0) - b.move) * Math.min(1, dt * 10);
+            b.run.weight = b.move; b.idle.weight = 1 - b.move;
+            b.mixer.update(dt);
+            b.root.position.set(player.position.x, player.position.y + 1, player.position.z);
+            b.root.rotation.y = player.yaw + Math.PI;
+        }
+
         function rideStep(r, dt) {
             const s = r.steps[r.i], clip = RIDE.clips[s.clip];
             if (r.cur !== s) {
@@ -6240,7 +6324,7 @@
                 }
 
                 // Solid scenery: can't walk through buildings, walls or crates (slides along them)
-                try { pushOutOfScenery(player.position, 0.4); }
+                try { pushOutOfScenery(player.position, FAVELA.city ? 0.22 : 0.4); }
                 catch (err) { if (!window.__collisionWarned) { window.__collisionWarned = true; console.warn('Player collision disabled:', err); } }
                 if (FAVELA.active) favelaPlayerGround(_ppx, _ppz);
             }
@@ -6259,8 +6343,11 @@
                 camera.rotation.order = 'YXZ';
                 camera.rotation.y = player.yaw;
                 camera.rotation.x = player.pitch;
+                thirdPersonCamera();
             }
+            weaponGroup.visible = false;
             updateDriveUI();
+            updatePlayerBody();
 
             // Reload
             if (keys['r'] && player.ammo < player.maxAmmo) {
